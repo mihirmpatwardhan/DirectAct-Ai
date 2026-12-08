@@ -137,3 +137,17 @@ def test_gemini_quota_fails_over_to_claude(monkeypatch):
     assert len(calls) == 1
     # The tripped Gemini key is skipped next time; Claude answers directly.
     assert svc.active_provider == "anthropic/claude-opus-5-5"
+
+
+def test_gemini_key_pool_is_loaded_and_deduplicated(monkeypatch):
+    monkeypatch.setattr(ls.settings, "gemini_api_key", "k1")
+    monkeypatch.setattr(ls.settings, "gemini_api_keys", "k1, k2 ,,k3", raising=False)
+    gemini, _ = ls._load_keys_from_env()
+    assert gemini[:3] == ["k1", "k2", "k3"]
+
+
+def test_each_gemini_key_gets_its_own_client():
+    """genai.configure() is global; without a per-key client every provider would call with the last key."""
+    a, b = ls.GeminiProvider("fake-key-a"), ls.GeminiProvider("fake-key-b")
+    assert a._client._client is not None and a._client._client is not b._client._client
+    assert a._json_client._client is a._client._client

@@ -246,10 +246,25 @@ class GeminiProvider(LLMProvider):
                 self._json_client = genai.GenerativeModel(model_name=model_name,
                                                           system_instruction=REASONING_SYSTEM_PROMPT)
                 self._model_name = model_name
+                self._bind_own_key(genai, (client, self._json_client))
                 logger.info(f"GeminiProvider: initialized ({model_name}, key={self._key_hint})")
                 break
             except Exception as e:
                 logger.debug(f"GeminiProvider: model {model_name} unavailable: {e}")
+
+    def _bind_own_key(self, genai, models) -> None:
+        """genai.configure() is process-wide and models pick the default client lazily, so with several keys every
+        model would call with the LAST configured key and rotation would retry the same exhausted key. Give each
+        provider its own client bound to its own key."""
+        try:
+            from google.generativeai import client as gclient
+            manager = gclient._ClientManager()
+            manager.configure(api_key=self._api_key)
+            own = manager.make_client("generative")
+            for m in models:
+                m._client = own
+        except Exception as e:  # SDK internals changed: fall back to the shared default client
+            logger.warning(f"GeminiProvider: could not bind a per-key client ({e}); key rotation may reuse one key")
 
     @property
     def provider_name(self) -> str:
@@ -606,6 +621,11 @@ def _load_keys_from_env() -> tuple[List[str], List[str]]:
         "your_openai_api_key_here", "", "YOUR_KEY_HERE"
     ):
         openai_keys.append(settings.openai_api_key)
+
+    # Pooled keys (GEMINI_API_KEYS / OPENAI_API_KEYS, comma-separated): rotated when one key's quota runs out.
+    for pool, target in ((getattr(settings, "gemini_api_keys", ""), gemini_keys),
+                         (getattr(settings, "openai_api_keys", ""), openai_keys)):
+        target.extend(k.strip() for k in (pool or "").split(",") if k.strip() and k.strip() not in _PLACEHOLDER_KEYS)
 
     # OS keychain lookup (production path)
     # Requires: pip install keyring
