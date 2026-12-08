@@ -41,7 +41,12 @@ from app.services.task_lifecycle import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVENTION_TIMEOUT_S = 120.0
-TIMEOUT_TERMINATION_MESSAGE = "Task terminated because no user response was received within 120 seconds."
+TIMEOUT_TERMINATION_MESSAGE = (
+    "Task paused because no user response was received within 120 seconds. Your progress is saved: reply here "
+    "with your answer (or say \"continue\") and I will resume from the same step."
+)
+# How long a reply typed into the chat still counts as the answer to the question the task paused on.
+PAUSED_ANSWER_WINDOW_S = 30 * 60.0
 MAX_RESPONSE_LENGTH = 4000
 VALID_CHANNELS = frozenset({"text", "voice"})
 
@@ -189,6 +194,20 @@ class InterventionRequest:
         ).to_ws_payload()
 
 
+@dataclass
+class PausedTask:
+    """A task stopped by the 120 s deadline. Its checkpoint (lifecycle record + persistent memory) is kept so the
+    next reply from the same user in the same session resumes it from the blocked step."""
+    task_id: str
+    session_id: str
+    user_id: str
+    kind: InterventionKind
+    title: str
+    message: str
+    paused_monotonic: float
+    paused_at: datetime
+
+
 class SubmitStatus(str, Enum):
     ACCEPTED = "accepted"
     NOT_FOUND = "not_found"            # unknown / stale id
@@ -238,6 +257,7 @@ class HumanInterventionManager:
         self._emitter: Emitter = emitter or _default_emitter
         self._pending: dict[str, InterventionRequest] = {}
         self._resolved: "OrderedDict[str, InterventionRequest]" = OrderedDict()
+        self._paused: dict[str, PausedTask] = {}        # session_id → most recent paused task
         self._observers: list[Callable[[str, "InterventionRequest", Optional["InterventionResponse"]], None]] = []
         lifecycle.add_cancel_hook(self._on_task_stopped)
 
@@ -267,6 +287,18 @@ class HumanInterventionManager:
 
     def get(self, intervention_id: str) -> Optional[InterventionRequest]:
         return self._pending.get(intervention_id) or self._resolved.get(intervention_id)
+
+    def paused_for_session(self, session_id: str, user_id: str) -> Optional[PausedTask]:
+        p = self._paused.get(session_id)
+        return p if p is not None and p.user_id == user_id else None
+
+    def paused_age_seconds(self, paused: PausedTask) -> float:
+        return max(0.0, self.clock.now() - paused.paused_monotonic)
+
+    def clear_paused(self, session_id: str, task_id: Optional[str] = None) -> None:
+        p = self._paused.get(session_id)
+        if p is not None and (task_id is None or p.task_id == task_id):
+            self._paused.pop(session_id, None)
 
     def seconds_remaining(self, intervention_id: str) -> Optional[float]:
         req = self._pending.get(intervention_id)
@@ -359,8 +391,13 @@ class HumanInterventionManager:
             state = self.lifecycle.require(task_id).state
             raise TaskTerminated(task_id, state, f"Task {state.value} while waiting for your reply.")
 
-        # Timeout: terminate ONLY the task (browser untouched).
+        # Timeout: stop ONLY the task (browser untouched) and keep it resumable from this exact step.
         self._finish(req, InterventionStatus.TIMED_OUT)
+        self._paused[req.session_id] = PausedTask(
+            task_id=task_id, session_id=req.session_id, user_id=req.user_id, kind=req.kind, title=req.title,
+            message=req.message, paused_monotonic=self.clock.now(), paused_at=self.clock.wall())
+        self.lifecycle.save_checkpoint(task_id, paused_on={"kind": req.kind.value, "title": req.title,
+                                                           "message": req.message[:1500]})
         self._notify("timed_out", req)
         await self._emit_resolved(req, "timed_out", TIMEOUT_TERMINATION_MESSAGE, None)
         await self.lifecycle.stop(task_id, TaskState.TERMINATED, TIMEOUT_TERMINATION_MESSAGE)
@@ -382,7 +419,8 @@ class HumanInterventionManager:
             old = self._resolved.get(intervention_id)
             if old is not None and old.session_id == session_id and old.user_id == user_id:
                 if old.status == InterventionStatus.TIMED_OUT:
-                    return SubmitResult(SubmitStatus.EXPIRED, "This request already expired; the task was terminated.")
+                    return SubmitResult(SubmitStatus.EXPIRED, "This request expired and the task was paused. Send your "
+                                        "answer in the chat and I will resume from the same step.")
                 return SubmitResult(SubmitStatus.ALREADY_RESOLVED, "This request was already resolved.")
             return SubmitResult(SubmitStatus.NOT_FOUND, "No pending request with this id.")
         if req.session_id != session_id or req.user_id != user_id or (task_id and task_id != req.task_id):
@@ -390,7 +428,8 @@ class HumanInterventionManager:
         if req.status != InterventionStatus.PENDING or req.future is None or req.future.done():
             return SubmitResult(SubmitStatus.ALREADY_RESOLVED, "This request was already resolved.")
         if self.clock.now() >= req.deadline_monotonic:
-            return SubmitResult(SubmitStatus.EXPIRED, "The 120-second response window has passed.")
+            return SubmitResult(SubmitStatus.EXPIRED, "The 120-second response window has passed; the task is "
+                                "paused. Send your answer in the chat to resume.")
         if channel not in VALID_CHANNELS:
             return SubmitResult(SubmitStatus.INVALID, f"Unsupported reply channel '{channel}'.")
 

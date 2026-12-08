@@ -29,17 +29,20 @@ class WebAutomationEngine:
         task_id: str = "",
         page: Any = None,
         prior_context: list[str] | None = None,
+        resume_answers: list[dict] | None = None,
+        preapproved: dict | None = None,
     ) -> dict:
         if page is None:
             return {"success": False, "error": "No browser page is available for this task.", "steps": 0}
         result = await self.agent.run(
             task_id=task_id, session_id=session_id, instruction=task_query or url, page=page,
-            start_url=url or None, prior_context=prior_context,
+            start_url=url or None, prior_context=prior_context, resume_answers=resume_answers,
+            preapproved=preapproved,
         )
         out = {"success": result.success, "output": result.summary, "steps": result.steps,
                "verified": result.verified, "verified_by": result.verified_by,
                "final_url": result.final_url, "extracted": result.extracted,
-               "state": result.state, "brief": result.brief}
+               "state": result.state, "brief": result.brief, "outcome": result.outcome}
         if not result.success:
             out["error"] = result.summary
         return out

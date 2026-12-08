@@ -147,6 +147,19 @@ class ExecutionOrchestrator:
         # Step 0: requests about earlier work → memory (recall) or task continuation.
         from app.services.memory_context import detect_memory_intent
         memory_intent = detect_memory_intent(user_input) if user_id else None
+        # Step 0a: a task paused on a question (no reply within 120 s) takes this message as its answer and
+        # resumes from the blocked step — Human-in-the-Loop is part of execution, not a chat message.
+        if user_id and not resume_task_id:
+            paused = await self._paused_answer(user_input, session_id, user_id, memory_intent)
+            if paused is not None:
+                task_id, answers, preapproved, dropped = paused
+                if dropped:
+                    return OrchestratorResult(action_id=action_id, status="memory_answer", task_type="query",
+                                              intent="Drop a paused task", routing_method="memory",
+                                              output="OK, I dropped the paused task. Your browser was left as it is.")
+                return await self._resume_previous_task(user_input, action_id, session_id, db, execution_mode,
+                                                        user_id, task_id=task_id, resume_answers=answers,
+                                                        preapproved=preapproved)
         if user_id and resume_task_id:
             return await self._resume_previous_task(user_input, action_id, session_id, db, execution_mode, user_id,
                                                     task_id=resume_task_id)
@@ -200,9 +213,44 @@ class ExecutionOrchestrator:
             memory_usable=not ctx.empty and not ctx.ambiguous,
         )
 
+    async def _paused_answer(self, user_input: str, session_id: str, user_id: str, memory_intent: Optional[str]):
+        """Decide whether this chat message answers the question a paused task is waiting on.
+
+        Returns (task_id, resume_answers, preapproved, dropped) or None (treat as a new request)."""
+        import re as _re
+        from app.services.hitl_manager import PAUSED_ANSWER_WINDOW_S, InterventionKind, hitl_manager, task_lifecycle
+
+        paused = hitl_manager.paused_for_session(session_id, user_id)
+        if paused is None:
+            return None
+        text = (user_input or "").strip()
+        if _re.match(r"^(new task|forget (it|that|the (last|previous) task)|never ?mind|drop (it|that|the task)|"
+                     r"cancel( it| that| the task)?)\b", text, _re.I):
+            hitl_manager.clear_paused(session_id, paused.task_id)
+            return paused.task_id, [], None, True
+        fresh = hitl_manager.paused_age_seconds(paused) <= PAUSED_ANSWER_WINDOW_S
+        if not (memory_intent == "resume" or fresh):
+            return None
+        hitl_manager.clear_paused(session_id, paused.task_id)
+        answer = text
+        preapproved = None
+        if paused.kind == InterventionKind.CONFIRMATION:
+            if _re.match(r"^(approve[d]?|yes|yep|ok(ay)?|go ahead|do it|confirm(ed)?|sure|proceed)\b", text, _re.I):
+                answer = "Approve"
+                record = task_lifecycle.get(paused.task_id)
+                pending = (record.checkpoint.get("pending_confirmation") if record else None) or None
+                preapproved = dict(pending) if isinstance(pending, dict) else None
+            elif _re.match(r"^(deny|denied|no|don'?t|do not|skip)\b", text, _re.I):
+                answer = "Deny"
+        elif memory_intent == "resume" and not fresh:
+            answer = "Continue"
+        return paused.task_id, [{"kind": paused.kind.value, "question": paused.message, "answer": answer}], \
+            preapproved, False
+
     async def _resume_previous_task(self, user_input: str, action_id: str, session_id: str, db: AsyncSession,
                                     execution_mode: str, user_id: str,
-                                    task_id: Optional[str] = None) -> OrchestratorResult:
+                                    task_id: Optional[str] = None, resume_answers: Optional[list] = None,
+                                    preapproved: Optional[dict] = None) -> OrchestratorResult:
         """Continue an unfinished task from its saved checkpoint. The agent re-inspects
         the live page before acting; nothing is assumed from the checkpoint alone."""
         import re as _re
@@ -259,6 +307,7 @@ class ExecutionOrchestrator:
         return await self._execute_web_task(
             user_input=chosen.instruction, decision=decision, action_id=action_id, session_id=session_id, db=db,
             execution_mode=execution_mode, user_id=user_id, prior_context=prior, resumed_from=chosen.id,
+            resume_answers=resume_answers, preapproved=preapproved,
         )
 
     async def _execute_web_task(
@@ -272,6 +321,8 @@ class ExecutionOrchestrator:
         user_id: str = "",
         prior_context: Optional[list] = None,
         resumed_from: Optional[str] = None,
+        resume_answers: Optional[list] = None,
+        preapproved: Optional[dict] = None,
     ) -> OrchestratorResult:
         """Run one browser task under the task lifecycle + Human-in-the-Loop manager.
 
@@ -363,6 +414,10 @@ class ExecutionOrchestrator:
             from app.services.web_engine import web_engine
             try:
                 extra = {"prior_context": prior_context} if prior_context else {}
+                if resume_answers:
+                    extra["resume_answers"] = resume_answers
+                if preapproved:
+                    extra["preapproved"] = preapproved
                 web_result = await web_engine.run_task(
                     task_query=user_input, url=url, session_id=session_id, task_id=action_id, page=page, **extra,
                 )

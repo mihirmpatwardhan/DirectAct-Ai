@@ -37,6 +37,7 @@ from app.services.browser.actions import (
     ACTION_SCHEMA_HELP, ActionError, ActionErrorKind, BrowserActionExecutor, parse_action,
 )
 from app.services.browser.inspector import REF_ATTR, PageSnapshot, inspect_page
+from app.services.browser.progress import LoopFinding, ProgressMonitor, semantic_key
 from app.services.browser.task_understanding import TaskBrief, understand_task
 from app.services.hitl_manager import (
     HumanInterventionManager, InterventionKind, TaskTerminated,
@@ -94,6 +95,7 @@ class AgentResult:
     extracted: list[str] = field(default_factory=list)
     state: str = ""                   # execution state reached (see COMPLETION_STATES)
     brief: Optional[dict] = None      # what the agent understood and prepared
+    outcome: str = ""                 # completed | completed_unverified | failed (see OUTCOMES)
 
 
 # Distinct execution states — a click is never reported as "completed" by itself.
@@ -135,7 +137,8 @@ class BrowserAgent:
         executor: Optional[BrowserActionExecutor] = None,
         emitter: Optional[Emitter] = None,
         inspect: Callable[[Any], Awaitable[PageSnapshot]] = inspect_page,
-        max_steps: int = 25,
+        max_steps: int = 40,
+        hard_max_steps: int = 150,
         stream_screenshots: bool = True,
         on_event: Optional[Callable[[str, str, str, Optional[str], dict], None]] = None,
     ) -> None:
@@ -146,13 +149,16 @@ class BrowserAgent:
         self.emit: Emitter = emitter or _default_emitter
         self.inspect = inspect
         self.max_steps = max_steps
+        self.hard_max_steps = hard_max_steps
         self.stream_screenshots = stream_screenshots
         # on_event(task_id, kind, summary, url, data) — persistent memory hook
         self.on_event = on_event
 
     # ── public ───────────────────────────────────────────────────────────────
     async def run(self, *, task_id: str, session_id: str, instruction: str, page: Any,
-                  start_url: Optional[str] = None, prior_context: Optional[list[str]] = None) -> AgentResult:
+                  start_url: Optional[str] = None, prior_context: Optional[list[str]] = None,
+                  resume_answers: Optional[list[dict]] = None,
+                  preapproved: Optional[dict] = None) -> AgentResult:
         ctx = _RunContext(task_id=task_id, session_id=session_id, instruction=instruction, page=page,
                           budget=self.max_steps)
         # Internal/private hosts are only opened without asking when the user named them.
@@ -161,12 +167,28 @@ class BrowserAgent:
             # Resuming earlier work: the saved checkpoint is context, NOT proof of the
             # current page state — the planner must re-check the live page first.
             ctx.history.extend(prior_context)
+            ctx.resuming = True
+        for ans in resume_answers or []:
+            # The user's reply to the question the task was paused on (trusted: typed by the user).
+            q, a = str(ans.get("question") or "")[:600], str(ans.get("answer") or "")[:2000]
+            ctx.clarifications.append(f"Q: {q}\nA: {a}")
+            ctx.history.append(f"RESUMED: the task was paused on \"{q[:200]}\"; the user has now answered: {a}. "
+                               "Continue from that exact step with this answer — do not start over.")
+        if preapproved and preapproved.get("label"):
+            ctx.preapproved = dict(preapproved)
         # Network-level enforcement: grant exactly the host:port pairs the user named, for this task only.
         named = host_ports_in_text(instruction) + host_ports_in_text(start_url or "")
         ctx.intended_ports = set(egress_proxy.grants_for_hosts(named))
         self._grant(ctx, named)
         try:
             return await self._run(ctx, task_id, instruction, page, start_url)
+        except _GiveUp as stop:
+            # Explicit failure classification instead of looping or stopping silently.
+            self._record(ctx, "failed", stop.summary[:1000], getattr(ctx.page, "url", None), {"outcome": stop.outcome})
+            self._status(ctx, None, phase="finished", result=stop.outcome, error=stop.summary[:300])
+            return AgentResult(False, stop.summary, ctx.step, ctx.history, final_url=getattr(ctx.page, "url", None),
+                               extracted=list(ctx.extracted), state=ctx.state, outcome=stop.outcome,
+                               brief=ctx.brief.to_dict() if not ctx.brief.empty else None)
         finally:
             proxy = egress_proxy.proxy_for(getattr(page, "context", None))
             if proxy is not None:
@@ -221,6 +243,11 @@ class BrowserAgent:
                     urlsplit(ctx.brief.start_url).hostname or ""):
                 start_url = ctx.brief.start_url
         snapshot: Optional[PageSnapshot] = None
+        if start_url and ctx.resuming and _same_page(getattr(page, "url", "") or "", start_url):
+            # Resuming on the tab that is still showing the blocked step: do not reload it (a reload can
+            # lose seat holds, filled forms or a search in progress). Continue on the live page.
+            ctx.history.append(f"The tab is still on {start_url}; continuing there without reloading.")
+            start_url = None
         if start_url:
             from app.services.browser.actions import NavigateAction
             snapshot = await self._perform(
@@ -234,10 +261,12 @@ class BrowserAgent:
                 snapshot = None
                 continue
             ctx.step += 1
+            ctx.monitor.observe_state(snapshot.progress_key)
             self.lifecycle.save_checkpoint(task_id, step=ctx.step, url=snapshot.url, title=snapshot.title,
                                            history_tail=ctx.history[-5:], objective=instruction,
                                            completed_actions=ctx.completed[-30:],
                                            extracted=[e[:500] for e in ctx.extracted[-10:]])
+            self._status(ctx, snapshot, phase="deciding")
             await self._screenshot(ctx, f"Step {ctx.step}: {snapshot.title or snapshot.url}")
             action = await self._decide(ctx, snapshot)
             if action is None:
@@ -248,7 +277,10 @@ class BrowserAgent:
                 continue
             kind = action.action
             if kind == "ask_user":
-                if _OPERATING_QUESTION_RE.search(action.question) and ctx.rejected_questions < 2:
+                q = action.question
+                swallow = bool(_APPROVAL_QUESTION_RE.search(q)) or (
+                    bool(_OPERATING_QUESTION_RE.search(q)) and not _FACT_QUESTION_RE.search(q))
+                if swallow and ctx.rejected_questions < 2:
                     # The user gives the objective; operating the website is the agent's job.
                     ctx.rejected_questions += 1
                     ctx.history.append(f"NOT ASKED: \"{action.question[:160]}\" — do not ask the user how to operate "
@@ -271,6 +303,13 @@ class BrowserAgent:
                                    "open the relevant page directly. Use fail again only if there is truly no way.")
                 continue
             if kind == "fail":
+                ctx.fail_asks += 1
+                if ctx.fail_asks > 2 or (ctx.fail_asks > 1 and _blocked_by_site(snapshot)):
+                    # The planner keeps concluding there is no way forward even after the user's hints: end the
+                    # task with the reason instead of asking the same question again.
+                    raise _GiveUp("blocked_external" if _blocked_by_site(snapshot) else "failed",
+                                  f"I could not finish \"{ctx.instruction[:150]}\": {action.summary} (on {snapshot.url}). "
+                                  f"Last successful step: {ctx.last_success or 'none'}.")
                 answer = await self._ask(
                     ctx, InterventionKind.NO_NEXT_STEP, "I could not complete the task",
                     f"I could not continue on {snapshot.url}: {action.summary} Reply with guidance to try "
@@ -282,10 +321,13 @@ class BrowserAgent:
                 if verified is not None:
                     self._record(ctx, "verified", verified[:1000], snapshot.url,
                                  {"by": ctx.verified_by, "state": ctx.state})
+                    outcome = "completed" if ctx.verified_by == "page" else "completed_unverified"
+                    self._status(ctx, snapshot, phase="finished", result=outcome)
                     return AgentResult(True, verified, ctx.step, ctx.history, verified=True,
                                        verified_by=ctx.verified_by, final_url=snapshot.url,
                                        extracted=list(ctx.extracted), state=ctx.state,
-                                       brief=ctx.brief.to_dict() if not ctx.brief.empty else None)
+                                       brief=ctx.brief.to_dict() if not ctx.brief.empty else None,
+                                       outcome=outcome)
                 snapshot = None
                 continue
             snapshot = await self._perform(ctx, action, snapshot)
@@ -424,11 +466,19 @@ class BrowserAgent:
         if isinstance(raw, dict) and "_error" in raw and re.search(r"unavailable|rate limit|quota|call failed",
                                                                        str(raw["_error"]), re.I):
             # The model itself is not answering: that is not a planning mistake. Ask, then re-plan.
+            ctx.model_failures += 1
+            if ctx.model_failures > 3:
+                raise _GiveUp("blocked_external",
+                              f"The AI model is not answering ({str(raw['_error'])[:200]}). With the free tier this "
+                              "usually means today's quota is used up. I stopped on "
+                              f"{snap.url}; nothing on the page was changed. Say \"continue\" once the model is "
+                              "available again and I will resume from this step.")
             await self._ask(ctx, InterventionKind.TOOL_ERROR, "The AI model is not responding",
                             f"I paused on {snap.url} because {raw['_error']}. Reply Retry to try again, or Cancel to "
                             "stop. Nothing on the page was changed.", options=["Retry", "Cancel"], free_text=False)
             ctx.step -= 1          # no action was taken on this step
             return None
+        ctx.model_failures = 0
         try:
             if not isinstance(raw, dict) or not raw:
                 raise ValueError("the model returned no JSON object")
@@ -471,12 +521,21 @@ class BrowserAgent:
                                "last time. Re-read the page and choose a different approach (another element, "
                                "scroll, close an overlay, go back) or ask the user.")
             if ctx.consecutive_failures >= 3:
-                answer = await self._ask(
-                    ctx, InterventionKind.UNEXPECTED_PAGE, "I am stuck on this page",
-                    f"\"{label}\" has no effect on {snap.url} and I could not find another way. Reply with guidance, "
-                    "or Cancel to stop.", options=["Cancel"])
-                ctx.history.append(f"User guidance after repeated no-effect actions: {answer}")
                 ctx.consecutive_failures = 0
+                await self._escalate_loop(ctx, LoopFinding(
+                    "repeat", f"\"{label}\" has no visible effect and the planner keeps choosing it",
+                    [semantic_key(action, snap)]), snap)
+            return None
+        sem = semantic_key(action, snap)
+        if ctx.monitor.is_blocked(sem):
+            ctx.blocked_attempts += 1
+            ctx.history.append(f"NOT REPEATED (loop guard): {label} — this exact action was already repeated without "
+                               "reaching the goal. Work out what the page still needs (see the DIAGNOSIS notes) and "
+                               "do that instead.")
+            if ctx.blocked_attempts >= 3:
+                ctx.blocked_attempts = 0
+                await self._escalate_loop(ctx, LoopFinding("repeat", f"the planner keeps choosing \"{label}\"",
+                                                           [sem]), snap)
             return None
         if decision.level == PolicyLevel.DENY:
             ctx.history.append(f"REFUSED by policy: {label}. {decision.reason}. Choose a different, non-sponsored "
@@ -502,14 +561,27 @@ class BrowserAgent:
             repeat = [d for d in ctx.consequential_done if d == (decision.category, label)]
             warning = (f"\nNote: I already did \"{label}\" earlier in this task — approving again may do it twice."
                        if repeat else "")
-            answer = await self._ask(
-                ctx, InterventionKind.CONFIRMATION, "Confirm this action",
-                f"I am about to {label} on {snap.url}.{self._param_details(action)}\nWhy: {decision.reason}.\n"
-                f"Consequence: {consequence}{review}{warning}\n"
-                "Reply Approve to do exactly this, Edit (or type what to change) to revise it first, or Deny to "
-                "skip it.",
-                options=["Approve", "Edit", "Deny", "Cancel"], free_text=True,
-                speak=f"Please review: I am about to {label}. Approve, edit, or deny?")
+            pre = ctx.preapproved
+            if pre and pre.get("label") == label and pre.get("category") == decision.category \
+                    and _same_page(str(pre.get("url") or ""), snap.url):
+                # The user approved exactly this action on this page before the task was paused; the page
+                # was not reloaded. Use that approval once instead of asking for the same permission again.
+                ctx.preapproved = None
+                answer = "Approve"
+                ctx.history.append(f"Using the approval you gave before the pause for exactly: {label}.")
+            else:
+                self.lifecycle.save_checkpoint(ctx.task_id, pending_confirmation={
+                    "category": decision.category, "label": label, "url": snap.url})
+                self._status(ctx, snap, phase="waiting_for_approval", current_action=label)
+                answer = await self._ask(
+                    ctx, InterventionKind.CONFIRMATION, "Confirm this action",
+                    f"I am about to {label} on {snap.url}.{self._param_details(action)}\nWhy: {decision.reason}.\n"
+                    f"Consequence: {consequence}{review}{warning}\n"
+                    "Reply Approve to do exactly this, Edit (or type what to change) to revise it first, or Deny to "
+                    "skip it.",
+                    options=["Approve", "Edit", "Deny", "Cancel"], free_text=True,
+                    speak=f"Please review: I am about to {label}. Approve, edit, or deny?")
+                self.lifecycle.save_checkpoint(ctx.task_id, pending_confirmation=None)
             if answer not in ("Approve", "Deny"):
                 # Edit request: never an approval. Revise, then the final action is confirmed again.
                 change = answer
@@ -536,6 +608,7 @@ class BrowserAgent:
                 self._grant(ctx, host_ports_in_text(target_url))
 
         await self._emit_step(ctx, "task_step_started", action, label)
+        self._status(ctx, snap, phase="executing", current_action=label)
         t0 = time.perf_counter()
         before = snap.fingerprint
         try:
@@ -550,7 +623,11 @@ class BrowserAgent:
                                    "again (it may need a fresh approval).")
                 ctx.approved_now = None
             ctx.consecutive_failures += 1
+            ctx.retries += 1
             ctx.history.append(f"Step {ctx.step} FAILED: {label} → {err.kind.value}: {err}")
+            ctx.monitor.record(sem, label, snap.progress_key, snap.progress_key, False)
+            self._status(ctx, snap, phase="recovering", current_action=label, result="failed",
+                         error=f"{err.kind.value}: {str(err)[:200]}")
             self._record(ctx, "failed", f"{label}: {err}", snap.url, {"error_kind": err.kind.value})
             await self._emit_step(ctx, "task_step_completed", action, label, ok=False, error=str(err),
                                   ms=(time.perf_counter() - t0) * 1000)
@@ -563,6 +640,8 @@ class BrowserAgent:
                     options=["Cancel"])
                 ctx.history.append(f"User guidance after repeated failures: {answer}")
                 ctx.consecutive_failures = 0
+            else:
+                await self._check_loop(ctx, snap)
             return None
         ctx.consecutive_failures = 0
         if ctx.approved_now:
@@ -598,7 +677,126 @@ class BrowserAgent:
             self._record(ctx, "extracted", result.text[:4000], after.url, {"title": after.title})
         await self._emit_step(ctx, "task_step_completed", action, label, ok=True, output=result.detail,
                               ms=(time.perf_counter() - t0) * 1000, verified=changed)
+        ctx.monitor.record(sem, label, snap.progress_key, after.progress_key, True)
+        ctx.last_success = label
+        self._status(ctx, after, phase="observing", current_action=label,
+                     result="page changed" if after.fingerprint != before else "no visible change")
+        await self._check_loop(ctx, after)
         return after
+
+    # ── loop / stagnation handling ───────────────────────────────────────────
+    async def _check_loop(self, ctx: "_RunContext", snap: PageSnapshot) -> None:
+        finding = ctx.monitor.check()
+        if finding is None:
+            if ctx.monitor.entries and ctx.monitor.entries[-1].new_state:
+                ctx.loop_findings = 0
+            return
+        ctx.loop_findings += 1
+        ctx.monitor.block(finding.keys)
+        diagnosis = self._diagnose(snap)
+        self._record(ctx, "failed", f"Loop detected ({finding.kind}): {finding.detail}"[:500], snap.url,
+                     {"loop": finding.kind})
+        logger.warning("Task %s loop detected (%s): %s", ctx.task_id[:8], finding.kind, finding.detail)
+        if ctx.loop_findings >= 2:
+            await self._escalate_loop(ctx, finding, snap, diagnosis)
+            return
+        ctx.monitor.reset_stagnation()
+        ctx.history.append(
+            f"LOOP DETECTED ({finding.kind}): {finding.detail}. Repeating it will not help, so those actions are "
+            f"blocked for now. DIAGNOSIS of the current page: {diagnosis} Decide what is actually missing (a "
+            "suggestion to pick, a date, a required field, an error to fix, a different button such as Search/"
+            "Continue/Proceed, or a scroll to reveal it) and do THAT. If the page needs information only the user "
+            "has, use ask_user.")
+
+    async def _escalate_loop(self, ctx: "_RunContext", finding: LoopFinding, snap: PageSnapshot,
+                             diagnosis: Optional[str] = None) -> None:
+        """Stop the retry loop and tell the user exactly what is going on (with the page diagnosis)."""
+        diagnosis = diagnosis or self._diagnose(snap)
+        tried = "; ".join(list(dict.fromkeys(e.label for e in list(ctx.monitor.entries)[-6:]))[:5])
+        self._status(ctx, snap, phase="stuck", error=f"{finding.kind}: {finding.detail}"[:300])
+        answer = await self._ask(
+            ctx, InterventionKind.UNEXPECTED_PAGE, "I am going in circles on this page",
+            f"I stopped retrying on {snap.url} because {finding.detail}.\nWhat I tried: {tried or 'n/a'}.\n"
+            f"What the page shows: {diagnosis}\nTell me what to do (for example the value or option the site "
+            "needs, or which button to use), do the step yourself in Chrome and reply Continue, or Cancel.",
+            options=["Continue", "Cancel"])
+        ctx.history.append(f"After I reported being stuck ({finding.kind}), the user said: {answer}. Follow it.")
+        ctx.escalations += 1
+        if answer != "Continue" and ctx.escalations >= 3 and not ctx.monitor.recent_progress(15):
+            # Three rounds of "stuck → user hint → stuck again" on the same ground: stop, and say why.
+            blocked = snap.signals.get("error_page") or snap.signals.get("captcha")
+            raise _GiveUp("blocked_external" if blocked else "failed",
+                          f"I could not finish \"{ctx.instruction[:150]}\". I stopped after repeatedly getting stuck on "
+                          f"{snap.url}: {finding.detail}. What the page shows: {diagnosis} Last successful step: "
+                          f"{ctx.last_success or 'none'}. Nothing consequential was done after that.")
+        ctx.loop_findings = 0
+        ctx.monitor.blocked.clear()
+        ctx.monitor.reset_stagnation()
+
+    @staticmethod
+    def _diagnose(snap: PageSnapshot) -> str:
+        """Concrete, generic reasons a page may refuse to move on."""
+        notes = []
+        if snap.signals.get("error_page"):
+            notes.append("the site shows an error (" + (" | ".join(snap.headings[:2]) or snap.title)[:120] + ")")
+        if snap.alerts:
+            notes.append("messages on the page: " + " | ".join(a[:120] for a in snap.alerts[:3]))
+        invalid = [e.name or e.ref for e in snap.elements if e.attrs.get("invalid")]
+        if invalid:
+            notes.append("fields marked invalid: " + ", ".join(n[:40] for n in invalid[:5]))
+        empty_req = [e.name or e.ref for e in snap.elements if e.attrs.get("required")
+                     and e.attrs.get("value") in ("", None) and e.role not in ("checkbox", "radio")]
+        if empty_req:
+            notes.append("required fields still empty: " + ", ".join(n[:40] for n in empty_req[:6]))
+        if snap.signals.get("listbox_open"):
+            notes.append("a suggestion/option list is open and waiting for a choice")
+        if snap.signals.get("modal_open"):
+            names = [e.name for e in snap.elements if e.attrs.get("in_dialog") and e.name][:6]
+            notes.append("a dialog is open" + (f" (controls: {', '.join(n[:30] for n in names)})" if names else ""))
+        disabled = [e.name for e in snap.elements if e.attrs.get("disabled") and e.role == "button" and e.name][:4]
+        if disabled:
+            notes.append("disabled buttons (something is still missing before they work): "
+                         + ", ".join(n[:40] for n in disabled))
+        if snap.scroll.get("height", 0) > snap.scroll.get("y", 0) + snap.scroll.get("viewport", 0) + 50:
+            notes.append("more content below (scroll)")
+        return ("; ".join(notes) + ".") if notes else "no error, empty required field or open dialog is visible."
+
+    def _status(self, ctx: "_RunContext", snap: Optional[PageSnapshot], *, phase: str,
+                current_action: Optional[str] = None, result: Optional[str] = None,
+                error: Optional[str] = None) -> None:
+        """Observability: one structured status per task, kept in the checkpoint, logged and sent to the UI.
+        Never contains typed secrets (labels of credential actions are already masked)."""
+        st = ctx.status
+        st.update({"task_id": ctx.task_id, "goal": (ctx.brief.goal or ctx.instruction)[:300], "phase": phase,
+                   "step": ctx.step, "budget": ctx.budget, "retries": ctx.retries,
+                   "loop_warnings": ctx.loop_findings, "last_successful_action": ctx.last_success,
+                   "execution_state": ctx.state or None})
+        if snap is not None:
+            st["url"], st["page"] = snap.url, (snap.title or "")[:120]
+        if current_action is not None:
+            st["current_action"] = current_action[:200]
+        if result is not None:
+            st["action_result"] = result[:200]
+        st["error"] = error[:300] if error else (st.get("error") if phase == "stuck" else None)
+        try:
+            self.lifecycle.save_checkpoint(ctx.task_id, status=dict(st))
+        except Exception:
+            pass
+        logger.info("Task %s step %s [%s] %s%s%s", ctx.task_id[:8], ctx.step, phase,
+                    (current_action or "")[:80], f" → {result}" if result else "", f" ERROR {error[:120]}" if error else "")
+        payload = {"type": "task_progress", "session_id": ctx.session_id, "task_id": ctx.task_id, **st,
+                   "timestamp": datetime.utcnow().isoformat()}
+        try:
+            import asyncio
+            asyncio.get_running_loop().create_task(self._safe_emit(ctx.session_id, payload))
+        except Exception:
+            pass
+
+    async def _safe_emit(self, session_id: str, payload: dict) -> None:
+        try:
+            await self.emit(session_id, payload)
+        except Exception:
+            pass
 
     async def _verify_done(self, ctx: "_RunContext", snap: PageSnapshot, summary: str) -> Optional[str]:
         prompt = (
@@ -646,6 +844,18 @@ class BrowserAgent:
         return None
 
     async def _out_of_steps(self, ctx: "_RunContext") -> None:
+        if ctx.budget < self.hard_max_steps and ctx.monitor.recent_progress(10):
+            # Long flows (booking: city → film → show → seats → details → review) legitimately need many
+            # steps. While recent steps keep reaching new page states, continue without interrupting the user.
+            ctx.budget = min(self.hard_max_steps, ctx.budget + 20)
+            ctx.history.append(f"Step budget extended to {ctx.budget} because the task is still making progress.")
+            return
+        if ctx.budget >= self.hard_max_steps or ctx.budget_asks >= 3:
+            snap = await self._observe(ctx)
+            raise _GiveUp("failed", f"I could not finish \"{ctx.instruction[:150]}\" within {ctx.step} steps. I am on "
+                                    f"{snap.url}. What the page shows: {self._diagnose(snap)} Last successful step: "
+                                    f"{ctx.last_success or 'none'}.")
+        ctx.budget_asks += 1
         answer = await self._ask(
             ctx, InterventionKind.NO_NEXT_STEP, "Still not finished",
             f"I have used {ctx.step} steps on \"{ctx.instruction[:150]}\" without finishing. Reply with guidance to "
@@ -699,7 +909,20 @@ class BrowserAgent:
             "- Use the prepared content and provided information from the brief verbatim. If the task needs text that "
             "is not prepared, write it yourself (professional, correct, no invented facts) instead of asking.\n"
             "- Some fields need confirming after typing (address/recipient boxes that turn entries into chips, "
-            "autocomplete lists): press Enter/Tab or pick the matching suggestion, then check the value.\n"
+            "autocomplete lists): press Enter/Tab or pick the matching suggestion, then check the value. When the "
+            "history says a suggestion list opened, the NEXT action is choosing the matching suggestion (an option "
+            "or clickable element), never typing the same text again.\n"
+            "- Elements with role \"clickable\" are generic clickable areas the site built without button markup "
+            "(suggestions, seats, calendar days, result cards, tabs). Use them with click like buttons.\n"
+            "- Before each action check ACTIONS COMPLETED and the page: never redo a step whose result the page "
+            "already shows (a city/date/seat already chosen often appears as a label or chip instead of a field "
+            "value). Move on to the next unfinished part of the task (e.g. date → search → choose result → seats → "
+            "details → review).\n"
+            "- Personal details the site needs (mobile number, passenger/guest name, age, e-mail, address) are "
+            "facts: use them when the task or the user's answers give them; otherwise ask_user for all of them in "
+            "one question. Never invent personal data.\n"
+            "- LOOP DETECTED / NOT REPEATED notes in the history are binding: follow the DIAGNOSIS and choose a "
+            "different action.\n"
             "- Before a final send/submit/pay/book click, check in the element list that every required field holds "
             "the intended value (fix MISMATCH or INVALID fields first). Do each consequential action only once.\n"
             "- When something is not where you expected, re-read the page: scroll, close overlays, open menus, use the "
@@ -977,6 +1200,26 @@ class _RunContext:
     fail_retries: int = 0
     questions_asked: int = 0
     state: str = ""
+    monitor: ProgressMonitor = field(default_factory=ProgressMonitor)
+    loop_findings: int = 0
+    blocked_attempts: int = 0
+    retries: int = 0
+    last_success: str = ""
+    status: dict = field(default_factory=dict)
+    resuming: bool = False
+    preapproved: Optional[dict] = None
+    escalations: int = 0
+    budget_asks: int = 0
+    fail_asks: int = 0
+    model_failures: int = 0
+
+
+class _GiveUp(Exception):
+    """End the task with an explicit, explained outcome (never a silent stop)."""
+
+    def __init__(self, outcome: str, summary: str) -> None:
+        super().__init__(summary)
+        self.outcome, self.summary = outcome, summary
 
 
 def fence_untrusted(text: str, label: str) -> str:
@@ -996,6 +1239,31 @@ _OPERATING_QUESTION_RE = re.compile(
     r"(do you want|would you like) me to (go ahead|proceed|submit|book|send|pay|confirm|place)|"
     r"(ok|okay) to (proceed|submit|book|send|pay)|confirm (the |this |that )?(booking|submission|order|payment|"
     r"purchase|reservation|sending))\b", re.I)
+
+# Questions that only ask for permission (the system's own approval card handles consequential steps).
+_APPROVAL_QUESTION_RE = re.compile(
+    r"\b((please )?approve|permission|shall i|may i (go ahead|proceed|submit|book|send|pay)|"
+    r"(do you want|would you like) me to (go ahead|proceed|submit|book|send|pay|confirm|place)|"
+    r"(ok|okay) to (proceed|submit|book|send|pay)|confirm (the |this |that )?(booking|submission|order|payment|"
+    r"purchase|reservation|sending))\b", re.I)
+# Questions that ask for a concrete fact only the user has: these are never swallowed, even when they are
+# phrased with "next step"/"to proceed" ("The next step needs your mobile number").
+_FACT_QUESTION_RE = re.compile(
+    r"\b(your|passenger|traveller|traveler|recipient|guest|attendee|mobile|phone|number|name|e-?mail|address|"
+    r"date|age|gender|otp|seat|how many|which (one|of|movie|show|bus|theatre|theater|option|time|date)|prefer|"
+    r"preference|budget|city|time|pickup|drop|boarding|details?)\b", re.I)
+
+
+def _blocked_by_site(snap: PageSnapshot) -> bool:
+    """The site itself refuses to continue (bot wall, access denied, CAPTCHA, error page)."""
+    return bool(snap.signals.get("access_blocked") or snap.signals.get("captcha") or snap.signals.get("error_page"))
+
+
+def _same_page(a: str, b: str) -> bool:
+    """Same document, ignoring the fragment and a trailing slash."""
+    norm = lambda u: (u or "").split("#", 1)[0].rstrip("/")  # noqa: E731
+    return bool(a) and norm(a) == norm(b)
+
 
 _MONEY_RE = re.compile(r"(?:[$€£₹¥]|\b(?:usd|eur|gbp|inr|rs\.?)\s?)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?"
                        r"(?:usd|eur|gbp|inr|dollars|euros|rupees)\b", re.I)

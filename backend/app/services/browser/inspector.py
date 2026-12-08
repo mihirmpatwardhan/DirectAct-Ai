@@ -16,6 +16,7 @@ It also detects situations that need a human: login forms, one-time codes /
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -74,14 +75,61 @@ _SNAPSHOT_JS = r"""
   // A rich-text editor nested inside another editable element is the same field.
   const nestedEditable = (el) => richText(el) && el.parentElement && el.parentElement.isContentEditable;
   document.querySelectorAll(`[${REF}]`).forEach(el => el.removeAttribute(REF));
+  // ── 1. Candidates: semantic controls, plus generic "looks clickable" elements (cursor:pointer)
+  //       that many sites use for autocomplete suggestions, seat maps, result cards, date cells …
+  const vw = innerWidth, vh = innerHeight;
+  const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw; };
+  const isFile = (el) => el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file';
+  const semantic = [];
+  for (const el of document.querySelectorAll(SEL)) {
+    if (semantic.length >= 3000) break;
+    if (!isFile(el) && !visible(el)) continue;
+    if (nestedEditable(el)) continue;
+    semantic.push(el);
+  }
+  const semanticSet = new Set(semantic);
+  const dialogs = Array.from(document.querySelectorAll('[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open]')).filter(visible);
+  const topDialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+  const POPUP = '[role=listbox],[role=menu],[role=grid],[role=tree],[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open]';
+  const pointer = [];
+  let scanned = 0;
+  for (const el of document.querySelectorAll('li,div,span,td,th,label,img,svg,p,article,section,i')) {
+    if (pointer.length >= 150 || ++scanned > 8000) break;
+    if (semanticSet.has(el)) continue;
+    if (!(inView(el) || el.closest(POPUP))) continue;
+    if (!visible(el)) continue;
+    const st = getComputedStyle(el);
+    if (st.cursor !== 'pointer') continue;
+    const parent = el.parentElement;
+    if (parent && getComputedStyle(parent).cursor === 'pointer') continue;      // outermost clickable only
+    if (el.closest(SEL)) continue;                                               // inside a semantic control
+    if (el.querySelector(SEL)) continue;                                         // wraps real controls
+    const label = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || '';
+    const txt = text(el.innerText, 200);
+    if (txt.length > 160 && !label) continue;                                    // a big container, not a control
+    pointer.push(el);
+  }
+  // ── 2. Priority: the open dialog / suggestion list / focused form first, then what is in view.
+  //       (A fixed cap in document order used to drop dialogs and pop-ups appended at the end of the page.)
+  const focused = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+  const focusForm = focused ? focused.closest('form') : null;
+  const prio = (el) => {
+    let p = 0;
+    if (topDialog && topDialog.contains(el)) p += 4;
+    if (el.closest('[role=listbox],[role=menu],[role=option]') || el.getAttribute('role') === 'option') p += 4;
+    if (focused && (el === focused || (focusForm && focusForm.contains(el)))) p += 3;
+    if (inView(el)) p += 2;
+    if (['INPUT','SELECT','TEXTAREA'].includes(el.tagName) || el.isContentEditable) p += 1;
+    return p;
+  };
+  const all = semantic.concat(pointer).map((el, i) => ({ el, p: prio(el), i, clickable: i >= semantic.length }));
+  all.sort((a, b) => (b.p - a.p) || (a.i - b.i));
+  const chosen = all.slice(0, maxElements);
+  chosen.sort((a, b) => (a.el === b.el) ? 0 : (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   const out = [];
   let n = 0;
-  for (const el of document.querySelectorAll(SEL)) {
-    if (out.length >= maxElements) break;
-    // File inputs are usually hidden behind a styled button but can still receive files.
-    const fileInput = el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file';
-    if (!fileInput && !visible(el)) continue;
-    if (nestedEditable(el)) continue;
+  for (const { el, p, clickable } of chosen) {
+    const fileInput = isFile(el);
     const ref = 'e' + (++n);
     el.setAttribute(REF, ref);
     const tag = el.tagName.toLowerCase();
@@ -93,6 +141,14 @@ _SNAPSHOT_JS = r"""
       (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ') ||
       el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || el.getAttribute('title') || 'rich-text editor', 120)
       : accName(el) };
+    item.prio = p;
+    if (clickable) {
+      item.role = 'clickable';
+      if (!item.name) { const r = el.getBoundingClientRect(); item.name = `(unlabeled ${Math.round(r.width)}x${Math.round(r.height)} at ${Math.round(r.left)},${Math.round(r.top)})`; }
+    }
+    if (el === focused) item.focused = true;
+    if (el.getAttribute('aria-expanded') === 'true') item.expanded = true;
+    if (el.getAttribute('aria-selected') === 'true') item.selected = true;
     if (richText(el)) { item.rich_text = true; item.value = text(el.innerText, 300); }
     if (fileInput) { item.accept = text(el.getAttribute('accept'), 80); if (!visible(el)) item.hidden_input = true; }
     if (['input','textarea','select'].includes(tag)) {
@@ -129,7 +185,39 @@ _SNAPSHOT_JS = r"""
   }
   const bodyText = text(document.body ? document.body.innerText : '', 4000);
   const lower = (bodyText + ' ' + document.title).toLowerCase();
-  const pw = Array.from(document.querySelectorAll('input[type=password]')).some(visible);
+  // What the person actually sees first: the open dialog, then the text in the viewport, then the rest.
+  const dialogText = topDialog ? text(topDialog.innerText, 1500) : '';
+  let viewText = '';
+  if (document.body) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const parts = []; let len = 0; let node;
+    while ((node = walker.nextNode()) && len < 2500) {
+      const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (!t || !node.parentElement) continue;
+      const pe = node.parentElement;
+      if (['SCRIPT','STYLE','NOSCRIPT'].includes(pe.tagName)) continue;
+      const r = pe.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= vh || r.width < 1 || r.height < 1) continue;
+      parts.push(t); len += t.length + 1;
+    }
+    viewText = text(parts.join(' '), 2500);
+  }
+  const composed = [dialogText && ('[open dialog] ' + dialogText), viewText && ('[in view] ' + viewText), '[page] ' + bodyText]
+    .filter(Boolean).join('\n');
+  const headText = (document.title + ' ' + Array.from(document.querySelectorAll('h1,h2')).filter(visible).slice(0, 4).map(h => h.innerText).join(' ')).toLowerCase();
+  const errorPage = location.href.startsWith('chrome-error:') ||
+    /(\b(404|500|502|503|504)\b|page not found|not found|something went wrong|server error|service unavailable|access denied|too many requests|temporarily unavailable|this site can.?t be reached|unexpected error|an error occurred|oops)/.test(headText);
+  const listbox = Array.from(document.querySelectorAll('[role=listbox],[role=option]')).some(visible);
+  // The site refuses automated access (bot walls / firewall pages): only the person can resolve it, if at all.
+  const accessBlocked = /(you have been blocked|attention required|access denied|request (was )?blocked|unusual traffic|are you a robot|automated (queries|access)|error 1020|bot detection)/.test(headText + ' ' + lower.slice(0, 600));
+  // Sign-in: a visible password field, or the first step of a two-step sign-in (an account/e-mail/phone
+  // field on a page whose title or main heading says sign in / log in) — Google, Microsoft and many shops
+  // show the password field only after the account step.
+  const signInHead = /\b(sign ?in|log ?in|login)\b/i.test(document.title + ' ' +
+    Array.from(document.querySelectorAll('h1,h2')).filter(visible).slice(0, 3).map(h => h.innerText).join(' '));
+  const accountField = Array.from(document.querySelectorAll('input')).some(i => visible(i) &&
+    (['email', 'tel'].includes((i.type || '').toLowerCase()) || /^(username|email|tel)$/i.test(i.getAttribute('autocomplete') || '')));
+  const pw = Array.from(document.querySelectorAll('input[type=password]')).some(visible) || (signInHead && accountField);
   const otp = Array.from(document.querySelectorAll('input[autocomplete="one-time-code"]')).some(visible) ||
     /(verification code|enter the code|one-time (pass)?code|two-step verification|2-step verification|authenticator app)/.test(lower);
   const captchaFrame = Array.from(document.querySelectorAll('iframe')).some(f => /recaptcha|hcaptcha|turnstile|captcha|arkoselabs|funcaptcha/i.test(f.src || '') && visible(f));
@@ -157,9 +245,9 @@ _SNAPSHOT_JS = r"""
   // DNS/connection errors) is also a chrome-error: page but is a navigation failure the agent recovers from.
   const secWarn = /(your connection is not private|privacy error|deceptive site ahead|dangerous site|err_cert|err_ssl|security risk ahead|unsafe site)/.test(lower);
   return {
-    url: location.href, title: document.title, text: bodyText,
+    url: location.href, title: document.title, text: composed,
     headings: Array.from(document.querySelectorAll('h1,h2,h3')).filter(visible).slice(0, 15).map(h => text(h.innerText, 100)),
-    alerts, media, elements: out, signals: { login_form: pw, two_factor: otp, captcha, security_warning: secWarn, modal_open: modal, consent_banner: consent },
+    alerts, media, elements: out, signals: { login_form: pw, two_factor: otp, captcha, security_warning: secWarn, modal_open: modal, consent_banner: consent, error_page: errorPage, listbox_open: listbox, access_blocked: accessBlocked },
     scroll: { y: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight), viewport: innerHeight },
   };
 }
@@ -200,6 +288,12 @@ class PageElement:
             bits.append("SKIP-AD(allowed)")
         if self.attrs.get("in_dialog"):
             bits.append("in-dialog")
+        if self.attrs.get("focused"):
+            bits.append("FOCUSED")
+        if self.attrs.get("expanded"):
+            bits.append("expanded")
+        if self.attrs.get("selected"):
+            bits.append("selected")
         return " ".join(str(b) for b in bits)
 
 
@@ -220,18 +314,55 @@ class PageSnapshot:
 
     @property
     def fingerprint(self) -> str:
-        """Changes whenever the visible state changes (used for result verification)."""
-        values = "|".join(f"{e.ref}:{e.attrs.get('value', '')}:{e.attrs.get('checked', '')}" for e in self.elements)
-        return hashlib.sha256(f"{self.url}\n{self.title}\n{self.text}\n{values}".encode()).hexdigest()[:16]
+        """Changes whenever the visible state changes (used for result verification).
 
-    def to_prompt(self, max_elements: int = 120, max_text: int = 2500) -> str:
+        Loop detection does NOT rely on this (rotating banners make it change on almost every read); it uses
+        ``progress_key`` and semantic action keys instead (see progress.py)."""
+        values = "|".join(f"{e.role}:{e.name}:{e.attrs.get('value', '')}:{e.attrs.get('checked', '')}:"
+                          f"{e.attrs.get('disabled', '')}:{e.attrs.get('expanded', '')}" for e in self.elements)
+        sig = ",".join(k for k in ("modal_open", "listbox_open", "error_page") if self.signals.get(k))
+        # Text still counts (a confirmation like "Message sent" may be text only), with digits masked so
+        # ticking timers and live prices alone do not register as a change.
+        text = re.sub(r"\d+", "#", self.text or "")
+        raw = "\n".join([self.url, self.title, "|".join(self.headings), "|".join(self.alerts), sig, values, text])
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    @property
+    def progress_key(self) -> str:
+        """Coarse task-progress state: where we are (URL without fragment, headings, open dialog) and what the
+        form fields hold. Used to tell real progress apart from activity (clicking around on the same state)."""
+        fields = sorted(f"{e.role}:{e.name[:40]}={str(e.attrs.get('value', ''))[:60]}:{e.attrs.get('checked', '')}"
+                        for e in self.elements
+                        if e.role in ("textbox", "combobox", "searchbox", "checkbox", "radio", "spinbutton")
+                        or e.tag == "select")
+        dialog = [e.name for e in self.elements if e.attrs.get("in_dialog")][:5]
+        url = (self.url or "").split("#", 1)[0]
+        sig = ",".join(k for k in ("modal_open", "listbox_open", "error_page") if self.signals.get(k))
+        raw = "\n".join([url, "|".join(self.headings[:6]), sig, "|".join(dialog), "|".join(fields)])
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def prompt_elements(self, max_elements: int) -> list[PageElement]:
+        """The most relevant elements (dialog, suggestion list, focused form, in view first), in page order."""
+        if len(self.elements) <= max_elements:
+            return list(self.elements)
+        order = sorted(range(len(self.elements)), key=lambda i: (-int(self.elements[i].attrs.get("prio", 0) or 0), i))
+        keep = sorted(order[:max_elements])
+        return [self.elements[i] for i in keep]
+
+    def to_prompt(self, max_elements: int = 150, max_text: int = 3000) -> str:
         lines = [f"URL: {self.url}", f"Title: {self.title}"]
         if self.headings:
             lines.append("Headings: " + " | ".join(self.headings))
         lines.append(f"Scroll: {self.scroll.get('y', 0)}/{self.scroll.get('height', 0)}")
         notes = [n for n, on in (("a dialog/overlay is open — deal with it first", self.signals.get("modal_open")),
                                  ("a cookie/consent banner is shown — prefer rejecting non-essential cookies",
-                                  self.signals.get("consent_banner"))) if on]
+                                  self.signals.get("consent_banner")),
+                                 ("a suggestion/option list is open — pick the matching option from it (role option or "
+                                  "clickable) instead of typing again", self.signals.get("listbox_open")),
+                                 ("the site shows an ERROR page/message — diagnose it (reload, go back, try another "
+                                  "route) before continuing", self.signals.get("error_page")),
+                                 ("the site is BLOCKING automated access (firewall/bot check) — reloading will not help; "
+                                  "try another route once, otherwise report it with fail", self.signals.get("access_blocked"))) if on]
         if notes:
             lines.append("Page notes: " + "; ".join(notes))
         if self.alerts:
@@ -247,13 +378,16 @@ class PageSnapshot:
                                       for e in skip) or "none visible (cannot be skipped now)"))
             lines.append(line)
         lines.append("Interactive elements:")
-        lines += [e.describe() for e in self.elements[:max_elements]] or ["(none)"]
+        shown = self.prompt_elements(max_elements)
+        if len(shown) < len(self.elements):
+            lines.append(f"(showing the {len(shown)} most relevant of {len(self.elements)} elements; scroll to see more)")
+        lines += [e.describe() for e in shown] or ["(none)"]
         lines.append("Visible text (truncated):")
         lines.append(self.text[:max_text] or "(empty)")
         return "\n".join(lines)
 
 
-async def inspect_page(page: Any, max_elements: int = 150) -> PageSnapshot:
+async def inspect_page(page: Any, max_elements: int = 220) -> PageSnapshot:
     raw = await page.evaluate(_SNAPSHOT_JS, max_elements)
     elements = []
     for item in raw.get("elements", []):

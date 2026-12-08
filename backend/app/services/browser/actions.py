@@ -431,7 +431,7 @@ class BrowserActionExecutor:
             if f.value is None:
                 return "FAILED: no value given"
             await loc.scroll_into_view_if_needed(timeout=t)
-            await loc.fill(f.value, timeout=t)
+            await _enter_text(loc, f.value, t)
             return await _verify_value(loc, f.value)
         except ActionError as err:
             return f"FAILED: {err}"
@@ -553,15 +553,50 @@ class BrowserActionExecutor:
         if kind == "click":
             loc = await self._require(page, action.ref)
             await loc.scroll_into_view_if_needed(timeout=t)
-            await loc.click(timeout=t)
+            how = ""
+            try:
+                await loc.click(timeout=min(t, 8000))
+            except Exception as exc:
+                msg = str(exc)
+                # Fallbacks a person's browser would also accept: keyboard activation of the focused control,
+                # then the element's own click() (sticky headers, transformed containers and "outside of the
+                # viewport" buy boxes defeat pointer clicks but not these). Never used to reach hidden controls.
+                if await loc.is_visible():
+                    for method in ("keyboard", "dom"):
+                        try:
+                            if method == "keyboard":
+                                await loc.focus(timeout=2000)
+                                await page.keyboard.press("Enter")
+                            else:
+                                await loc.evaluate("el => el.click()")
+                            how = f" (pointer click failed; activated via {method})"
+                            break
+                        except Exception:
+                            continue
+                if how:
+                    await asyncio.sleep(0.5)
+                    return ActionResult(detail=f"Clicked {action.ref}{how}", page=page)
+                if "intercepts pointer events" in msg:
+                    # Diagnose instead of retrying blindly: name what covers the element.
+                    cover = re.search(r"<([a-z0-9-]+)[^>]*>.*?intercepts pointer events", msg, re.S | re.I)
+                    raise ActionError(ActionErrorKind.ELEMENT_DISABLED,
+                                      "the element is covered by another element"
+                                      + (f" (<{cover.group(1)}>)" if cover else "")
+                                      + " — close the overlay/pop-up or pick the element inside it") from exc
+                if "not visible" in msg or "outside of the viewport" in msg:
+                    raise ActionError(ActionErrorKind.ELEMENT_NOT_FOUND,
+                                      "the element is not visible any more (the page changed) — re-read the page") from exc
+                raise
+            await asyncio.sleep(0.3)        # let the page react (pop-ups, suggestion lists, client-side routing)
             return ActionResult(detail=f"Clicked {action.ref}", page=page)
         if kind == "type":
             loc = await self._require(page, action.ref)
-            await loc.fill(action.text, timeout=t)
+            how = await _enter_text(loc, action.text, t)
             check = await _verify_value(loc, action.text)
+            suggestions = "" if action.submit else await _suggestions_after_typing(page, action.text)
             if action.submit:
                 await loc.press("Enter", timeout=t)
-            return ActionResult(detail=f"Typed into {action.ref} ({check})", page=page)
+            return ActionResult(detail=f"Typed into {action.ref} ({how}; {check}){suggestions}", page=page)
         if kind == "fill_form":
             notes = []
             for f in action.fields:
@@ -634,6 +669,95 @@ class BrowserActionExecutor:
                 await asyncio.sleep(action.seconds)
             return ActionResult(detail="Waited", page=page)
         raise ActionError(ActionErrorKind.INVALID_TARGET, f"'{kind}' is not an executable action")
+
+
+_FIELD_KIND_JS = """el => ({
+  tag: el.tagName.toLowerCase(), type: (el.type || '').toLowerCase(), role: el.getAttribute('role') || '',
+  rich: el.isContentEditable && !['INPUT','TEXTAREA'].includes(el.tagName),
+  auto: !!(el.getAttribute('aria-autocomplete') || el.getAttribute('list') || el.getAttribute('aria-haspopup') ||
+           el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || el.getAttribute('role') === 'combobox' ||
+           (el.getAttribute('autocomplete') || '').toLowerCase() === 'off')
+})"""
+
+
+async def _enter_text(loc: Any, text: str, timeout: int) -> str:
+    """Put text into a field the way a person would, so the site's own scripts notice it.
+
+    ``fill()`` only sets the value and fires one ``input`` event. Autocomplete boxes (city pickers, recipient
+    boxes, search-as-you-type), React/Vue controlled inputs and key-driven widgets listen for real key events:
+    after ``fill()`` they show no suggestions and often reset the field on blur — the agent then saw an empty or
+    unchanged field and typed again, forever. Short single-line text is therefore typed key by key (after clearing
+    the field); long text and multi-line editors keep the fast ``fill()``. Generic: no site-specific selectors."""
+    try:
+        info = await loc.evaluate(_FIELD_KIND_JS)
+    except Exception:
+        info = {"tag": "", "type": "", "role": "", "rich": False, "auto": False}
+    native_typed = info.get("type") in ("date", "time", "datetime-local", "month", "week", "number", "range",
+                                        "color", "file", "checkbox", "radio", "password")
+    single_line = (info.get("tag") == "input" or info.get("role") in ("combobox", "searchbox")) \
+        and not info.get("rich") and info.get("tag") != "textarea" and not native_typed
+    keyed = single_line and len(text) <= 120 and "\n" not in text
+    if not keyed:
+        await loc.fill(text, timeout=timeout)
+        return "filled"
+    try:
+        await loc.click(timeout=min(timeout, 5000))
+    except Exception:
+        try:
+            await loc.focus(timeout=min(timeout, 3000))
+        except Exception:
+            pass
+    try:
+        await loc.fill("", timeout=timeout)
+        await loc.press_sequentially(text, delay=45 if info.get("auto") else 20, timeout=max(timeout, 30000))
+    except Exception:
+        await loc.fill(text, timeout=timeout)       # last resort: still put the value in
+        return "filled"
+    await asyncio.sleep(0.6 if info.get("auto") else 0.2)   # let suggestion lists render
+    return "typed key by key"
+
+
+_SUGGESTIONS_JS = r"""(typed) => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && st.display !== 'none'; };
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const opts = Array.from(document.querySelectorAll('[role=option]')).filter(vis);
+  const lists = Array.from(document.querySelectorAll('[role=listbox],datalist')).filter(vis);
+  const active = document.activeElement;
+  const expanded = active && active.getAttribute && active.getAttribute('aria-expanded') === 'true';
+  // Sites without ARIA markup: short, visible, clickable (cursor:pointer) entries that contain the typed text.
+  const want = clean(typed).toLowerCase();
+  let generic = [];
+  if (!opts.length && want.length >= 2) {
+    for (const el of document.querySelectorAll('li,a,div,span,p,td,button')) {
+      if (generic.length >= 12) break;
+      if (el === active || el.contains(active)) continue;
+      const t = clean(el.innerText);
+      if (!t || t.length > 80 || !t.toLowerCase().includes(want.slice(0, 24))) continue;
+      if (getComputedStyle(el).cursor !== 'pointer' || !vis(el)) continue;
+      if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
+      generic.push(t);
+    }
+  }
+  const found = opts.length ? opts.map(o => clean(o.innerText || o.getAttribute('aria-label'))) : generic;
+  return { options: found.slice(0, 8).map(o => o.slice(0, 80)), count: found.length, lists: lists.length, expanded };
+}"""
+
+
+async def _suggestions_after_typing(page: Any, typed: str = "") -> str:
+    """Tell the planner when typing opened a suggestion list: the value usually only counts once one of the
+    suggestions is picked (typing it again does not help)."""
+    try:
+        s = await page.evaluate(_SUGGESTIONS_JS, typed or "")
+    except Exception:
+        return ""
+    if s.get("count"):
+        shown = "; ".join(o for o in s.get("options", []) if o)
+        return (f". A suggestion list opened with {s['count']} option(s)" + (f": {shown}" if shown else "")
+                + " — select the matching suggestion next (do not type again)")
+    if s.get("lists") or s.get("expanded"):
+        return ". A suggestion list opened — select the matching entry next (do not type again)"
+    return ""
 
 
 async def _verify_value(loc: Any, intended: str) -> str:

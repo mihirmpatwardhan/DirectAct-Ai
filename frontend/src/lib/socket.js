@@ -68,7 +68,7 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
       if (evt.outcome === 'timed_out') {
         store.addLocalMessage(sid, {
           id: `notice-${evt.intervention_id}`, session_id: sid, role: 'assistant', local: true,
-          content: `⏹️ ${evt.message} Your browser was left open.`, created_at: new Date().toISOString(),
+          content: `⏸️ ${evt.message} Your browser was left open.`, created_at: new Date().toISOString(),
         });
       }
       break;

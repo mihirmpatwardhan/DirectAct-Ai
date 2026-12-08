@@ -331,6 +331,11 @@ async def _handle_intervention_response(session_id: str, user_id: str, payload: 
         "accepted": result.accepted,
         "message": result.message,
     })
+    # A reply that arrives just after the 120 s deadline is still the user's answer: resume the paused task
+    # from its checkpoint with it instead of dropping it.
+    text = str(payload.get("text") or "").strip()
+    if result.status.value == "expired" and text and hitl_manager.paused_for_session(session_id, user_id):
+        await _start_chat_job(session_id, text, None, user_id)
 
 
 async def _handle_cancel_task(session_id: str, user_id: str, task_id: str) -> None:

@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from app.services.hitl_manager import TIMEOUT_TERMINATION_MESSAGE
+
 _TMP = tempfile.mkdtemp(prefix="directact-test-")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP}/test.db"
 os.environ["GEMINI_API_KEY"] = ""
@@ -174,7 +176,7 @@ def test_no_reply_terminates_task_but_not_browser(client, monkeypatch):
         req = _until(ws, lambda m: m["type"] == "intervention_requested")
         resolved = _until(ws, lambda m: m["type"] == "intervention_resolved")
         assert resolved["outcome"] == "timed_out"
-        assert resolved["message"] == "Task terminated because no user response was received within 120 seconds."
+        assert resolved["message"] == TIMEOUT_TERMINATION_MESSAGE
         _until(ws, lambda m: m["type"] == "task_state_changed" and m["state"] == "terminated")
         assert "no user response was received" in _chat_reply(ws)
         ws.send_text(json.dumps({"type": "intervention_response", "intervention_id": req["intervention_id"], "text": "Approve"}))

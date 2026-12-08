@@ -24,7 +24,7 @@ describe('socket event handling', () => {
     expect(s().messages.sid.at(-1).content).toBe('Hello');
     handleEvent({ type: 'text_chunk', message_id: 'm1', content: 'dup' }, 'sid', s());
     expect(s().messages.sid.at(-1).content).toBe('Hello');
-    handleEvent({ type: 'intervention_resolved', intervention_id: 'i9', outcome: 'timed_out', message: 'Task terminated because no user response was received within 120 seconds.' }, 'sid', s());
+    handleEvent({ type: 'intervention_resolved', intervention_id: 'i9', outcome: 'timed_out', message: 'Task paused because no user response was received within 120 seconds.' }, 'sid', s());
     expect(s().messages.sid.at(-1).content).toMatch(/within 120 seconds/);
   });
 });
