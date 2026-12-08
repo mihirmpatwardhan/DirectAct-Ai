@@ -1,0 +1,143 @@
+[
+  {
+    "task": "bus",
+    "instruction": "Book one bus seat from Pune to Mumbai on redbus.in for 17 December 2026, cheapest bus that has seats",
+    "outcome": "blocked_external",
+    "summary": "Task cancelled.",
+    "steps": 6,
+    "status": {
+      "task_id": "36a415f3-2c47-4ef9-9f3c-a4862114d1f3",
+      "goal": "Book one bus seat from Pune to Mumbai on redbus.in for 17 December 2026, choosing the cheapest available bus.",
+      "phase": "observing",
+      "step": 6,
+      "budget": 40,
+      "retries": 3,
+      "loop_warnings": 1,
+      "last_successful_action": "type \"redbus.in\" into 'Search' and submit",
+      "execution_state": null,
+      "url": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dredbus.in%26sca_esv%3D127720d2189fe1a3%26sxsrf%3DAKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%253A1796663682112%26source%3Dhp%26ei%3DgukWa97ZBcaWhvcP4aO92AU%26iflsig%3DAHSINFcAAAAAaxb3kihPf65otUQWnIYnjrJJTYqXP7uf%26ved%3D2ahUKEwjeorXk5cGYAxVGi-EIHeFRD1sQ4dUDegQIARAR%26uact%3D5%26oq%3Dredbus.in%26gs_lp%3DEgdnd3Mtd2l6IglyZWRidXMuaW5IcFAAWABwAHgAkAEAmAEAoAEAqgEAuAEDyAEA-AEBmAIAoAIAmAMAkgcAoAcAsgcAuAcAwgcAyAcAgAgB%26sclient%3Dgws-wiz%26sei%3DhukWa4r3KJarhvcP6rDj8Ag&q=EhAkCUDCEFkiFhyW0AxgOupoGIfT29gGIjCj66r_x5s35ePOX9A4dra9lpMlk1vxMidtAKXLgNSJm-SNa3dhqq2tp0REgZksjhkyAVJaAUNgxaeeoZH_7oZL",
+      "page": "https://www.google.com/search?q=redbus.in&sca_esv=127720d2189fe1a3&sxsrf=AKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%3A1796663682",
+      "current_action": "type \"redbus.in\" into 'Search' and submit",
+      "error": null,
+      "action_result": "page changed"
+    },
+    "seconds": 102,
+    "final_url": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dredbus.in%26sca_esv%3D127720d2189fe1a3%26sxsrf%3DAKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%253A1796663682112%26source%3Dhp%26ei%3DgukWa97ZBcaWhvcP4aO92AU%26iflsig%3DAHSINFcAAAAAaxb3kihPf65otUQWnIYnjrJJTYqXP7uf%26ved%3D2ahUKEwjeorXk5cGYAxVGi-EIHeFRD1sQ4dUDegQIARAR%26uact%3D5%26oq%3Dredbus.in%26gs_lp%3DEgdnd3Mtd2l6IglyZWRidXMuaW5IcFAAWABwAHgAkAEAmAEAoAEAqgEAuAEDyAEA-AEBmAIAoAIAmAMAkgcAoAcAsgcAuAcAwgcAyAcAgAgB%26sclient%3Dgws-wiz%26sei%3DhukWa4r3KJarhvcP6rDj8Ag&q=EhAkCUDCEFkiFhyW0AxgOupoGIfT29gGIjCj66r_x5s35ePOX9A4dra9lpMlk1vxMidtAKXLgNSJm-SNa3dhqq2tp0REgZksjhkyAVJaAUNgxaeeoZH_7oZL",
+    "questions": [
+      {
+        "kind": "captcha",
+        "title": "CAPTCHA on the page",
+        "message": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dredbus.in%26sca_esv%3D127720d2189fe1a3%26sxsrf%3DAKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%253A1796663682112%26source%3Dhp%26ei%3DgukWa97ZBcaWhvcP4aO92AU%26iflsig%3DAHSINFcAAAAAaxb3kihPf65otUQWnIYnjrJJTYqXP7uf%26ved%3D2ahUKEwjeorXk5cGYAxVGi-EIHeFRD1sQ4dUDegQIARAR%26uact%3D5%26oq%3Dredbus.in%26gs_lp%3DEgdnd3Mtd2l6IglyZWRidXMuaW5IcFAAWABwAHgAkAEAmAEAoAEAqgEAuAEDyAEA-AEBmAIAoAIAmAMAkgcAoAcAsgcAuAcAwgcAyAcAgAgB%26sclient%3Dgws-wiz%26sei%3DhukWa4r3KJarhvcP6rDj8Ag&q=EhAkCUDCEFkiFhyW0AxgOupoGIfT29gGIjCj66r_x5s35ePOX9A4dra9lpMlk1",
+        "answer": "Cancel"
+      }
+    ],
+    "checkpoint_status": {
+      "task_id": "36a415f3-2c47-4ef9-9f3c-a4862114d1f3",
+      "goal": "Book one bus seat from Pune to Mumbai on redbus.in for 17 December 2026, choosing the cheapest available bus.",
+      "phase": "observing",
+      "step": 6,
+      "budget": 40,
+      "retries": 3,
+      "loop_warnings": 1,
+      "last_successful_action": "type \"redbus.in\" into 'Search' and submit",
+      "execution_state": null,
+      "url": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dredbus.in%26sca_esv%3D127720d2189fe1a3%26sxsrf%3DAKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%253A1796663682112%26source%3Dhp%26ei%3DgukWa97ZBcaWhvcP4aO92AU%26iflsig%3DAHSINFcAAAAAaxb3kihPf65otUQWnIYnjrJJTYqXP7uf%26ved%3D2ahUKEwjeorXk5cGYAxVGi-EIHeFRD1sQ4dUDegQIARAR%26uact%3D5%26oq%3Dredbus.in%26gs_lp%3DEgdnd3Mtd2l6IglyZWRidXMuaW5IcFAAWABwAHgAkAEAmAEAoAEAqgEAuAEDyAEA-AEBmAIAoAIAmAMAkgcAoAcAsgcAuAcAwgcAyAcAgAgB%26sclient%3Dgws-wiz%26sei%3DhukWa4r3KJarhvcP6rDj8Ag&q=EhAkCUDCEFkiFhyW0AxgOupoGIfT29gGIjCj66r_x5s35ePOX9A4dra9lpMlk1vxMidtAKXLgNSJm-SNa3dhqq2tp0REgZksjhkyAVJaAUNgxaeeoZH_7oZL",
+      "page": "https://www.google.com/search?q=redbus.in&sca_esv=127720d2189fe1a3&sxsrf=AKL5yDinGazUytSxiHPo5-wu_2xLCd7BeA%3A1796663682",
+      "current_action": "type \"redbus.in\" into 'Search' and submit",
+      "error": null,
+      "action_result": "page changed"
+    }
+  },
+  {
+    "task": "amazon",
+    "instruction": "Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.",
+    "outcome": "failed",
+    "summary": "Error: Page.evaluate: Target crashed ",
+    "seconds": 1315,
+    "final_url": "https://www.amazon.in/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=20W+USB-C+iPhone+charger&crid=5O9P4WAKOB5X&sprefix=20w+usb-c+iphone+charger%2Caps%2C401",
+    "questions": [
+      {
+        "kind": "unexpected_page",
+        "title": "I am going in circles on this page",
+        "message": "I stopped retrying on https://www.amazon.in/s?k=20w%20usb-c%20fast%20charger%20adapter%20for%20iphone&i=aps&ref=nb_sb_ss_mvt-t11-ranker_2_24&crid=81X09P93YXZW&sprefix=20W%20USB-C%20iPhone%20charger%2Caps%2C806 because the planner keeps choosing \"click 'Go to the Amazon.in home page to continue shopping'\".\nWhat I tried: click 'Go to the Amazon.in home page to continue shopping'; fill 'Search Amazon.in'; click '20w usb-c fast charger adapter for iphone'; open https://www.amazon.in.\nWhat the page shows: the site shows an error (503 - Service Unavailable Error).\nTell me what to do (for example the",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 70 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "unexpected_page",
+        "title": "I am going in circles on this page",
+        "message": "I stopped retrying on https://www.amazon.in/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=20W+USB-C+iPhone+charger&crid=2XXJV59QIO47Z&sprefix=20w+usb-c+iphone+charger%2Caps%2C495 because the planner keeps choosing \"click 'Go to the Amazon.in home page to continue shopping'\".\nWhat I tried: click 'Go to the Amazon.in home page to continue shopping'; type \"20W USB-C iPhone charger\" into 'Search Amazon.in' and submit; open https://www.amazon.in/.\nWhat the page shows: the site shows an error (503 - Service Unavailable Error).\nTell me what to do (for example the value or option the site n",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 80 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "unexpected_page",
+        "title": "I am going in circles on this page",
+        "message": "I stopped retrying on https://www.amazon.in/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=20W+USB-C+iPhone+charger&crid=2K3524LG6XSWZ&sprefix=20w+usb-c+iphone+charger%2Caps%2C309 because the planner keeps choosing \"click 'Go to the Amazon.in home page to continue shopping'\".\nWhat I tried: type \"20W USB-C iPhone charger\" into 'Search Amazon.in' and submit; open https://www.amazon.in/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=20W+USB-C+iPhone+charger; click 'Go to the Amazon.in home page to continue shopping'; go back.\nWhat the page shows: the site shows an error (503 - ",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 90 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 100 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 110 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 120 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "no_next_step",
+        "title": "Still not finished",
+        "message": "I have used 130 steps on \"Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.\" without finishing. Reply with guidance to continue for up to 10 more steps, or Cancel to stop.",
+        "answer": "Use your best judgment from what the page shows."
+      },
+      {
+        "kind": "tool_error",
+        "title": "Cannot read the page",
+        "message": "I could not read the current page (Page.evaluate: Target crashed ). The tab may have been closed or crashed. Reply Retry to try again, or Cancel to stop.",
+        "answer": "Retry"
+      }
+    ],
+    "checkpoint_status": {
+      "task_id": "98b14ed1-ec37-4489-a2d6-0ed0162da7a7",
+      "goal": "Find a 20W USB-C iPhone charger on amazon.in and add it to the cart without purchasing it.",
+      "phase": "deciding",
+      "step": 132,
+      "budget": 140,
+      "retries": 3,
+      "loop_warnings": 0,
+      "last_successful_action": "type \"20W USB-C iPhone charger\" into 'Search Amazon.in' and submit",
+      "execution_state": null,
+      "url": "https://www.amazon.in/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=20W+USB-C+iPhone+charger&crid=5O9P4WAKOB5X&sprefix=20w+usb-c+iphone+charger%2Caps%2C401",
+      "page": "503 - Service Unavailable Error",
+      "current_action": "type \"20W USB-C iPhone charger\" into 'Search Amazon.in' and submit",
+      "error": null,
+      "action_result": "page changed"
+    }
+  }
+]

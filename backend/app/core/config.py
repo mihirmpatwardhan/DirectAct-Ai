@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     database_url: str = Field(default="sqlite+aiosqlite:///./directact.db")
 
     # LLM
-    llm_provider: str = Field(default="gemini")
+    llm_provider: str = Field(default="gemini")   # gemini | anthropic (claude) | openai
     gemini_api_key: str = Field(default="")
     gemini_api_keys: str = Field(default="")
     # Gemini model (GEMINI_MODEL in backend/.env). gemini-2.5-flash is retired for new keys.
@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     tts_first_segment_chars: int = Field(default=320, ge=100, le=3000)
     openai_api_key: str = Field(default="")
     openai_api_keys: str = Field(default="")
+    # Anthropic Claude (ANTHROPIC_API_KEY in backend/.env). Set LLM_PROVIDER=anthropic to use Claude first;
+    # otherwise it is the automatic fallback when the preferred provider fails or runs out of quota.
+    anthropic_api_key: str = Field(default="")
+    anthropic_model: str = Field(default="claude-opus-5-5")
+    anthropic_effort: str = Field(default="medium")   # low | medium | high | xhigh | max
 
     # Security
     max_session_duration_minutes: int = Field(default=480)

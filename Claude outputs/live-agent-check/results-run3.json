@@ -1,0 +1,94 @@
+[
+  {
+    "task": "resume",
+    "instruction": "Register me for the data workshop at http://127.0.0.1:61518/register: name Sam Taylor, e-mail sam.taylor@example.com, morning session on 20 December 2026. Include my mobile number.",
+    "phase1": "Task paused because no user response was received within 120 seconds. Your progress is saved: reply here with your answer (or say \"continue\") and I will resume from the same step.",
+    "paused_question": "To do \"Register me for the data workshop at http://127.0.0.1:61518/register: name Sam Taylor, e-mail sam.taylor@example.com, morning session on 20 December 2026. Inclu\" correctly I need:\n\u2022 What is your mobile number?\nReply with the answer, or Cancel to stop.",
+    "routed_as_answer": true,
+    "outcome": "stopped",
+    "summary": "Task cancelled.",
+    "questions_after_resume": [
+      {
+        "kind": "tool_error",
+        "title": "The AI model is not responding",
+        "message": "I paused on about:blank because the AI model call failed. Reply Retry to try again, or Cancel to stop. Nothing on the page was changed.",
+        "answer": "Cancel"
+      }
+    ],
+    "registrations_received_by_site": [],
+    "seconds": 247,
+    "final_url": "about:blank"
+  },
+  {
+    "task": "amazon",
+    "instruction": "Find a 20W USB-C iPhone charger on amazon.in and add it to my cart. Do not buy it.",
+    "outcome": "blocked_external",
+    "summary": "The AI model is not answering (the AI model is unavailable right now (no API key configured, or its rate limit/quota is used up \u2014 try again in a minute)). With the free tier this usually means today's quota is used up. I stopped on https://www.amazon.in/; nothing on the page was changed. Say \"continue\" once the model is available again and I will resume from this step.",
+    "steps": 1,
+    "history_tail": [
+      "Step 0: open https://www.amazon.in \u2192 Opened https://www.amazon.in/ (page changed)"
+    ],
+    "seconds": 16,
+    "final_url": "https://www.amazon.in/",
+    "questions": [
+      {
+        "kind": "tool_error",
+        "title": "The AI model is not responding",
+        "message": "I paused on https://www.amazon.in/ because the AI model call failed (rate limit/quota reached). Reply Retry to try again, or Cancel to stop. Nothing on the page was changed.",
+        "answer": "Retry"
+      },
+      {
+        "kind": "tool_error",
+        "title": "The AI model is not responding",
+        "message": "I paused on https://www.amazon.in/ because the AI model is unavailable right now (no API key configured, or its rate limit/quota is used up \u2014 try again in a minute). Reply Retry to try again, or Cancel to stop. Nothing on the page was changed.",
+        "answer": "Retry"
+      },
+      {
+        "kind": "tool_error",
+        "title": "The AI model is not responding",
+        "message": "I paused on https://www.amazon.in/ because the AI model is unavailable right now (no API key configured, or its rate limit/quota is used up \u2014 try again in a minute). Reply Retry to try again, or Cancel to stop. Nothing on the page was changed.",
+        "answer": "Retry"
+      }
+    ],
+    "checkpoint_status": {
+      "task_id": "bd81fc49-df43-4b23-99eb-a2c2f821b12a",
+      "goal": "Find a 20W USB-C iPhone charger on amazon.in and add it to the cart without purchasing it.",
+      "phase": "finished",
+      "step": 1,
+      "budget": 40,
+      "retries": 0,
+      "loop_warnings": 0,
+      "last_successful_action": "open https://www.amazon.in",
+      "execution_state": null,
+      "url": "https://www.amazon.in/",
+      "page": "Online Shopping site in India: Shop Online for Mobiles, Books, Watches, Shoes and More - Amazon.in",
+      "current_action": "open https://www.amazon.in",
+      "error": "The AI model is not answering (the AI model is unavailable right now (no API key configured, or its rate limit/quota is used up \u2014 try again in a minute)). With the free tier this usually means today's quota is used up. I stopped on https://www.amazon.in/; nothing on the page was changed. Say \"contin",
+      "action_result": "blocked_external"
+    }
+  },
+  {
+    "task": "movie",
+    "instruction": "Book 2 movie tickets for tonight in Pune on BookMyShow for any movie that has a show after 8 pm",
+    "outcome": "failed",
+    "summary": "No AI model is available: none is configured (set GEMINI_API_KEY or OPENAI_API_KEY in backend/.env) or its rate limit/quota is used up. I cannot plan browser actions until it is available again.",
+    "steps": 0,
+    "history_tail": [],
+    "seconds": 0,
+    "final_url": "about:blank",
+    "questions": [],
+    "checkpoint_status": null
+  },
+  {
+    "task": "gmail",
+    "instruction": "Open Gmail and send an email to myself saying the project update is ready",
+    "outcome": "failed",
+    "summary": "No AI model is available: none is configured (set GEMINI_API_KEY or OPENAI_API_KEY in backend/.env) or its rate limit/quota is used up. I cannot plan browser actions until it is available again.",
+    "steps": 0,
+    "history_tail": [],
+    "seconds": 0,
+    "final_url": "about:blank",
+    "questions": [],
+    "checkpoint_status": null
+  }
+]

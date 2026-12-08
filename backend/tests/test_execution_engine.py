@@ -83,7 +83,12 @@ MAIL = ("<title>Inbox</title><h1>Inbox</h1><button id=compose>Compose</button>" 
 
 ERROR = "<title>Error</title><h1>500 Internal Server Error</h1><p>Something went wrong, try again later.</p>"
 STEPS = {f"/s{i}": f"<title>Step {i}</title><h1>Step {i}</h1><a href='/s{i + 1}'>Next</a>" for i in range(1, 12)}
-PAGES = {"/travel": TRAVEL, "/mail": MAIL, "/error": ERROR, **STEPS}
+BLOCKED = "<title>Attention Required!</title><h1>Sorry, you have been blocked</h1><p>Error 1020 · Access denied</p>"
+# A cookie layer that covers the page: a real pointer click on the button lands on the overlay instead.
+COVERED = ("<title>Product</title><h1>Charger</h1><button id=add onclick=\"document.getElementById('msg')"
+           ".textContent='Added to cart'\">Add to cart</button><p id=msg></p>"
+           "<div style='position:fixed;inset:0;background:rgba(0,0,0,0.01)'></div>")
+PAGES = {"/travel": TRAVEL, "/mail": MAIL, "/error": ERROR, "/blocked": BLOCKED, "/covered": COVERED, **STEPS}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -369,3 +374,43 @@ async def test_rc7_error_page_is_recognised_and_diagnosed(page, site):
     assert snap.signals["error_page"]
     assert "ERROR page" in snap.to_prompt()
     assert "the site shows an error" in BrowserAgent._diagnose(snap)
+
+
+# ── Fixes from the live runs ─────────────────────────────────────────────────
+class DownLLM(ScriptedLLM):
+    """A model whose quota is used up: every planning call fails."""
+    async def complete_json(self, prompt):
+        self.prompts.append(prompt)
+        return {"_error": "the AI model call failed (rate limit/quota reached)"}
+
+
+@needs_chrome
+async def test_model_outage_stops_with_blocked_external_instead_of_retrying_forever(page, site):
+    llm = DownLLM([])
+    result, human, _ = await run_agent(page, llm, ["Retry"] * 10, start_url=site + "/s1")
+    assert result is not None and not result.success and result.outcome == "blocked_external"
+    assert "AI model is not answering" in result.summary
+    assert 1 <= len(human.asked) <= 4 and len(llm.prompts) <= 6
+
+
+@needs_chrome
+async def test_bot_wall_is_recognised_and_ends_the_task_as_blocked(page, site):
+    await page.goto(site + "/blocked")
+    snap = await inspect_page(page)
+    assert snap.signals["access_blocked"]
+    llm = ScriptedLLM([lambda p: {"action": "fail", "summary": "The site blocked access"}], repeat_last=True)
+    result, human, _ = await run_agent(page, llm, ["Retry"] * 10, start_url=site + "/blocked")
+    assert result is not None and not result.success and result.outcome == "blocked_external"
+    assert len(human.asked) <= 2
+
+
+@needs_chrome
+async def test_covered_button_is_activated_without_a_pointer_click(page, site):
+    llm = ScriptedLLM([
+        lambda p: {"action": "click", "ref": ref(p, "Add to cart"), "target": "Add to cart"},
+        lambda p: {"action": "done", "summary": "Added to cart"},
+    ], verify=lambda p: "Added to cart" in p)
+    result, human, _ = await run_agent(page, llm, start_url=site + "/covered", instruction="Add the charger to my cart")
+    assert await page.locator("#msg").inner_text() == "Added to cart"
+    assert result is not None and result.success
+    assert any("pointer click failed" in h for h in result.history), result.history

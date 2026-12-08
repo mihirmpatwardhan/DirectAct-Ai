@@ -1,7 +1,7 @@
 """Live end-to-end check of the browser agent on REAL websites with the REAL AI model (opt-in, manual).
 
     cd backend
-    python scripts/live_agent_check.py bus amazon unknown movie gmail      # any subset
+    python scripts/live_agent_check.py bus amazon unknown movie gmail resume     # any subset
 
 Safety (by construction, not by prompt):
   * Every consequential step (pay, book, place order, send, submit) reaches the system's approval card; this
@@ -137,6 +137,68 @@ async def _noop(*_):
     return None
 
 
+async def run_resume(out_dir: str) -> dict:
+    """TEST 5 on the local sandbox (nothing leaves the machine): the request lacks the mobile number, the agent
+    asks, nobody answers within the deadline → the task PAUSES; the next chat message is routed by the real
+    orchestrator logic as the answer and the task resumes on the same tab. Test values only."""
+    import tests.sandbox_site as sb
+    from app.services import hitl_manager as hm
+    from app.services.orchestrator import ExecutionOrchestrator
+    from playwright.async_api import async_playwright
+    srv, base, state = sb.start_sandbox()
+    instruction = (f"Register me for the data workshop at {base}/register: name Sam Taylor, e-mail "
+                   "sam.taylor@example.com, morning session on 20 December 2026. Include my mobile number.")
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(executable_path=ChromeLauncher().find_executable(), headless=True)
+    page = await (await browser.new_context()).new_page()
+    lifecycle = TaskLifecycleManager(emitter=_noop)
+    hitl = HumanInterventionManager(lifecycle, timeout_seconds=15, emitter=_noop)
+    hm.hitl_manager, hm.task_lifecycle = hitl, lifecycle            # the orchestrator reads these singletons
+    agent = BrowserAgent(llm=llm_service, hitl=hitl, lifecycle=lifecycle, emitter=_noop, max_steps=30,
+                         stream_screenshots=False)
+    record: dict = {"task": "resume", "instruction": instruction}
+    t0 = time.time()
+    first = lifecycle.create("live", "u", instruction)
+    await lifecycle.transition(first.task_id, TaskState.RUNNING)
+    try:                                                            # nobody answers → paused
+        await asyncio.wait_for(agent.run(task_id=first.task_id, session_id="live", instruction=instruction,
+                                         page=page, start_url=f"{base}/register"), timeout=300)
+        record["phase1"] = "finished without asking (unexpected)"
+    except TaskTerminated as stop:
+        record["phase1"] = stop.user_message
+    paused = hitl.paused_for_session("live", "u")
+    record["paused_question"] = paused.message if paused else None
+    routed = await ExecutionOrchestrator()._paused_answer("My mobile number is 90000 12345", "live", "u", None)
+    record["routed_as_answer"] = bool(routed)
+    if routed:
+        task_id, answers, pre, _ = routed
+        cp = lifecycle.get(task_id).checkpoint
+        second = lifecycle.create("live", "u", instruction)
+        await lifecycle.transition(second.task_id, TaskState.RUNNING)
+        user = AutoUser(hitl, {})
+        user.reply = lambda req: "Approve" if req.kind.value == "confirmation" else "Cancel"   # local sandbox only
+        bot = asyncio.create_task(user.run())
+        prior = ["RESUMING an earlier task. Saved progress may be outdated: check the current page first.",
+                 f"Last known page: {cp.get('url')}"]
+        try:
+            res = await asyncio.wait_for(agent.run(task_id=second.task_id, session_id="live", instruction=instruction,
+                                                   page=page, start_url=cp.get("url"), prior_context=prior,
+                                                   resume_answers=answers, preapproved=pre), timeout=400)
+            record.update(outcome=res.outcome, summary=res.summary, steps=res.steps)
+        except TaskTerminated as stop:
+            record.update(outcome="stopped", summary=stop.user_message)
+        finally:
+            bot.cancel()
+        record["questions_after_resume"] = user.asked
+    record["registrations_received_by_site"] = state.registrations
+    record["seconds"] = round(time.time() - t0)
+    record["final_url"] = page.url
+    await browser.close()
+    await pw.stop()
+    srv.shutdown()
+    return record
+
+
 async def main(names: list[str]) -> None:
     if not llm_service.is_configured:
         print("No AI model configured (backend/.env).")
@@ -145,12 +207,17 @@ async def main(names: list[str]) -> None:
     os.makedirs(out_dir, exist_ok=True)
     results = []
     for name in names:
-        print(f"== {name}: {TASKS[name]['instruction']}", flush=True)
-        rec = await run_one(name, TASKS[name], out_dir)
+        if name == "resume":
+            print("== resume: pause on a missing mobile number, answer later, resume", flush=True)
+            rec = await run_resume(out_dir)
+            rec.setdefault("outcome", "failed")
+        else:
+            print(f"== {name}: {TASKS[name]['instruction']}", flush=True)
+            rec = await run_one(name, TASKS[name], out_dir)
         print(f"   → {rec['outcome']} in {rec.get('steps')} steps, {rec['seconds']} s: {str(rec.get('summary'))[:300]}",
               flush=True)
         results.append(rec)
-        with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(out_dir, os.environ.get("LIVE_RESULTS", "results.json")), "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2, default=str)
 
 

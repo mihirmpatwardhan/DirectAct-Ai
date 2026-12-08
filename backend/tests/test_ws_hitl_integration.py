@@ -280,8 +280,11 @@ def _answer(ws):
             return text
 
 
-def test_recall_answers_only_from_memory(client):
+def test_recall_answers_only_from_memory(client, monkeypatch):
     c, token, sid, rec = client
+    # The memory-only answer must not depend on a live AI model's quota or network state.
+    from app.services.llm_service import llm_service, KeyRotationManager
+    monkeypatch.setattr(llm_service, "_rotation_manager", KeyRotationManager())
     from app.services.memory_service import memory_service
     uid = _user_id(c, token)
 

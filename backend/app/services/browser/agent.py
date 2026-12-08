@@ -224,8 +224,8 @@ class BrowserAgent:
         except Exception:
             ctx.tab_count = None
         if not getattr(self.llm, "is_configured", True):
-            return AgentResult(False, "No AI model is available: none is configured (set GEMINI_API_KEY or "
-                                      "OPENAI_API_KEY in backend/.env) or its rate limit/quota is used up. I cannot "
+            return AgentResult(False, "No AI model is available: none is configured (set ANTHROPIC_API_KEY, "
+                                      "GEMINI_API_KEY or OPENAI_API_KEY in backend/.env) or its rate limit/quota is used up. I cannot "
                                       "plan browser actions until it is available again.", 0)
         try:
             from app.services.browser.actions import list_user_files

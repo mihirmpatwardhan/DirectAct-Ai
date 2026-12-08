@@ -51,7 +51,7 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
 | `task_lifecycle.py` | Task state machine (idle, running, needs_user_input, waiting_for_user, resuming, completed, failed, terminated, cancelled) + checkpoints |
 | `hitl_manager.py` | Human Intervention Manager (validation, stale/duplicate rejection, 120 s timeout) |
 | `security_guard.py`, `audit_log.py` | Deterministic request guard + hash-chained audit log |
-| `orchestrator.py`, `task_router.py`, `llm_service.py` | Pipeline, routing, Gemini/OpenAI providers |
+| `orchestrator.py`, `task_router.py`, `llm_service.py` | Pipeline, routing, Claude/Gemini/OpenAI providers |
 
 Frontend (`frontend/src`, React + JavaScript/JSX + Tailwind CSS 4 + Motion — no TypeScript):
 `features/workspace` (conversation, composer with text + voice, live task trace, live browser view, the
@@ -74,7 +74,7 @@ Manual:
 ```powershell
 cd backend
 python -m pip install -r requirements.txt
-copy .env.example .env          # add GEMINI_API_KEY or OPENAI_API_KEY
+copy .env.example .env          # add ANTHROPIC_API_KEY (Claude), GEMINI_API_KEY or OPENAI_API_KEY
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 cd ..\frontend
 npm install

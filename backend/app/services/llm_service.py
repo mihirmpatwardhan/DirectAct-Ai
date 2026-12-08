@@ -3,7 +3,7 @@ LLM Provider Abstraction — Phase 1.3
 ======================================
 Provider-agnostic LLM interface with:
   - Abstract LLMProvider base class (Strategy pattern)
-  - GeminiProvider + OpenAIProvider concrete implementations
+  - AnthropicProvider (Claude) + GeminiProvider + OpenAIProvider concrete implementations
   - KeyRotationManager with Circuit Breaker per key
   - PromptConstraintLayer: constrains LLM output to typed ActionPlan JSON
   - Keys loaded from OS keychain (keyring) or .env — NEVER hardcoded
@@ -140,7 +140,8 @@ def _retry_after_seconds(e: Exception):
 
 def _is_quota_error(e: Exception) -> bool:
     err_str = str(e).lower()
-    return any(term in err_str for term in ["quota", "per_minute", "per_day", "rate limit", "exceeded your current quota"])
+    return any(term in err_str for term in ["quota", "per_minute", "per_day", "rate limit", "exceeded your current quota",
+                                            "rate_limit_error", "credit balance is too low"])
 
 
 def _extract_json(text: str) -> dict:
@@ -392,6 +393,94 @@ class OpenAIProvider(LLMProvider):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Anthropic (Claude) Provider
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Models that accept the server-side refusal fallback ("fallbacks": "default"). On a policy decline the API
+# re-runs the same request on a suitable model inside the same call instead of returning a refusal.
+_CLAUDE_FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
+                           "claude-fable-5-2", "claude-fable-5-1")
+_CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+class AnthropicProvider(LLMProvider):
+    """Anthropic Claude implementation using the official anthropic async SDK.
+
+    Model (ANTHROPIC_MODEL) defaults to claude-opus-5-5. Thinking is adaptive (always on for current models);
+    depth is set with ANTHROPIC_EFFORT. No sampling parameters are sent: current Claude models reject them.
+    """
+
+    def __init__(self, api_key: str):
+        import anthropic
+        self._key_hint = _key_fingerprint(api_key)
+        self._client = anthropic.AsyncAnthropic(api_key=api_key)
+        self._model = (getattr(settings, "anthropic_model", "") or "claude-opus-5-5").strip()
+        effort = (getattr(settings, "anthropic_effort", "") or "medium").strip().lower()
+        self._effort = effort if effort in _CLAUDE_EFFORTS else "medium"
+        logger.info(f"AnthropicProvider: initialized (model={self._model}, effort={self._effort}, key={self._key_hint})")
+
+    @property
+    def provider_name(self) -> str:
+        return f"anthropic/{self._model}"
+
+    @property
+    def is_available(self) -> bool:
+        return self._client is not None
+
+    def _request(self, system: str, messages: list, max_tokens: int) -> dict:
+        kwargs = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": messages,
+            "output_config": {"effort": self._effort},
+        }
+        if self._model in _CLAUDE_FALLBACK_MODELS:
+            kwargs["betas"] = [_CLAUDE_FALLBACK_BETA]
+            kwargs["fallbacks"] = "default"
+        return kwargs
+
+    @staticmethod
+    def _to_messages(history: List[Dict[str, str]], user_message: str) -> list:
+        messages = [{"role": m["role"], "content": m["content"]}
+                    for m in history
+                    if m.get("role") in ("user", "assistant") and (m.get("content") or "").strip()]
+        while messages and messages[0]["role"] != "user":
+            messages.pop(0)
+        messages.append({"role": "user", "content": user_message})
+        return messages
+
+    async def stream(
+        self,
+        history: List[Dict[str, str]],
+        user_message: str,
+    ) -> AsyncIterator[str]:
+        kwargs = self._request(SYSTEM_PROMPT, self._to_messages(history, user_message), 16000)
+        async with self._client.beta.messages.stream(**kwargs) as stream:
+            async for text in stream.text_stream:
+                if text:
+                    yield text
+            final = await stream.get_final_message()
+        if final.stop_reason == "refusal":
+            raise RuntimeError("Claude declined this request (refusal)")
+
+    async def complete(self, prompt: str, max_tokens: int = 512, temperature: float = 0.2) -> str:
+        # Thinking shares the output budget, so short callers still get room to answer.
+        kwargs = self._request(REASONING_SYSTEM_PROMPT, [{"role": "user", "content": prompt}],
+                               max(int(max_tokens), 4096))
+        async with self._client.beta.messages.stream(**kwargs) as stream:
+            final = await stream.get_final_message()
+        if final.stop_reason == "refusal":
+            raise RuntimeError("Claude declined this request (refusal)")
+        return "".join(b.text for b in final.content if getattr(b, "type", "") == "text").strip()
+
+    async def complete_json(self, prompt: str) -> dict:
+        text = await self.complete(prompt, max_tokens=16000)
+        return _extract_json(text)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Stub Provider (no API key configured)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -412,7 +501,7 @@ class StubProvider(LLMProvider):
             f"You asked: *{user_message}*\n\n"
             "I can operate your browser — for example *'Open YouTube and play a lo-fi playlist'* "
             "or *'Search Google for artificial intelligence'* — and answer questions.\n\n"
-            "> 💡 **To enable real AI**: add `GEMINI_API_KEY` or `OPENAI_API_KEY` to `backend/.env`."
+            "> 💡 **To enable real AI**: add `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENAI_API_KEY` to `backend/.env`."
         )
         words = response.split(" ")
         for i in range(0, len(words), 3):
@@ -467,6 +556,39 @@ class KeyRotationManager:
 # LLM Service — unified entry point
 # ──────────────────────────────────────────────────────────────────────────────
 
+_PLACEHOLDER_KEYS = ("your_gemini_api_key_here", "your_openai_api_key_here", "your_anthropic_api_key_here",
+                     "", "YOUR_KEY_HERE")
+
+
+def _load_anthropic_keys() -> List[str]:
+    """ANTHROPIC_API_KEY from backend/.env, plus optional OS-keychain keys (directact-ai/anthropic_api_key_N)."""
+    keys = []
+    primary = (getattr(settings, "anthropic_api_key", "") or "").strip()
+    if primary not in _PLACEHOLDER_KEYS:
+        keys.append(primary)
+    try:
+        import keyring
+        for i in range(1, 6):
+            k = keyring.get_password("directact-ai", f"anthropic_api_key_{i}")
+            if k:
+                keys.append(k)
+    except ImportError:
+        pass
+    except Exception as e:
+        logger.warning(f"OS keychain lookup failed: {e}")
+    return list(dict.fromkeys(keys))
+
+
+def _provider_order() -> List[str]:
+    """Providers in preference order: LLM_PROVIDER first, the others as automatic fallbacks."""
+    preferred = (getattr(settings, "llm_provider", "") or "gemini").strip().lower()
+    preferred = {"claude": "anthropic"}.get(preferred, preferred)
+    order = ["anthropic", "gemini", "openai"] if preferred == "anthropic" else ["gemini", "anthropic", "openai"]
+    if preferred == "openai":
+        order = ["openai", "gemini", "anthropic"]
+    return order
+
+
 def _load_keys_from_env() -> tuple[List[str], List[str]]:
     """Load API keys from .env settings.
     In production these would come from OS keychain via the `keyring` library.
@@ -520,29 +642,24 @@ class LLMService:
 
     def _init_providers(self):
         gemini_keys, openai_keys = _load_keys_from_env()
+        keys = {"gemini": gemini_keys, "openai": openai_keys, "anthropic": _load_anthropic_keys()}
+        factories = {"gemini": GeminiProvider, "openai": OpenAIProvider, "anthropic": AnthropicProvider}
 
-        # Register Gemini keys
-        for key in gemini_keys:
-            try:
-                provider = GeminiProvider(key)
-                if provider.is_available:
-                    self._rotation_manager.register(provider, key)
-            except Exception as e:
-                logger.warning(f"Failed to initialize Gemini provider: {e}")
-
-        # Register OpenAI keys
-        for key in openai_keys:
-            try:
-                provider = OpenAIProvider(key)
-                if provider.is_available:
-                    self._rotation_manager.register(provider, key)
-            except Exception as e:
-                logger.warning(f"Failed to initialize OpenAI provider: {e}")
+        # Register in preference order (LLM_PROVIDER first); the rotation manager fails over to the
+        # next provider when one errors or its quota runs out.
+        for name in _provider_order():
+            for key in keys[name]:
+                try:
+                    provider = factories[name](key)
+                    if provider.is_available:
+                        self._rotation_manager.register(provider, key)
+                except Exception as e:
+                    logger.warning(f"Failed to initialize {name} provider: {e}")
 
         if not self._rotation_manager.has_any_available:
             logger.warning(
                 "⚠️ No LLM API keys configured — using stub responses. "
-                "Set GEMINI_API_KEY or OPENAI_API_KEY in backend/.env"
+                "Set ANTHROPIC_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY in backend/.env"
             )
         else:
             logger.info(f"✅ LLM Service ready with {len(self._rotation_manager._providers)} key(s)")
@@ -585,7 +702,7 @@ class LLMService:
                 yield chunk
             self._rotation_manager.mark_success(cb)
         except Exception as e:
-            is_quota = any(kw in str(e).lower() for kw in ["quota", "rate limit", "429", "resource exhausted"])
+            is_quota = _is_quota_error(e) or any(kw in str(e).lower() for kw in ["429", "resource exhausted"])
             self._rotation_manager.mark_failure(cb, is_quota=is_quota)
             logger.warning(f"Provider {provider.provider_name} failed, attempting fallback: {e}")
 
