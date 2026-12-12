@@ -41,6 +41,7 @@ async def init_db():
     import app.models.memory  # noqa: F401
     import app.models.contact  # noqa: F401
     import app.models.preferences  # noqa: F401
+    import app.models.desktop  # noqa: F401  (desktop settings, folder and app grants)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_apply_compatibility_migrations)
@@ -64,6 +65,12 @@ def _apply_compatibility_migrations(connection) -> None:
     users_columns = {column["name"] for column in inspect(connection).get_columns("users")}
     if "token_version" not in users_columns:   # additive, non-destructive
         connection.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
+
+    task_columns = {column["name"] for column in inspect(connection).get_columns("browser_tasks")}
+    if "environment" not in task_columns:   # universal agent: browser | desktop | file | hybrid
+        connection.execute(text("ALTER TABLE browser_tasks ADD COLUMN environment VARCHAR(16) DEFAULT 'browser'"))
+    if "apps" not in task_columns:
+        connection.execute(text("ALTER TABLE browser_tasks ADD COLUMN apps JSON"))
 
     _ensure_memory_fts(connection)
 

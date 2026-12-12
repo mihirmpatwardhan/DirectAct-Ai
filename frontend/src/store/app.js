@@ -89,7 +89,8 @@ export const useApp = create((set) => ({
   // ── tasks ──
   upsertTask: (taskId, patch) => set((st) => {
     const prev = st.tasks[taskId] ?? { task_id: taskId, steps: [], started_at: new Date().toISOString(), state: 'running' };
-    const task = { ...prev, ...patch, updated_at: new Date().toISOString() };
+    const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const task = { ...prev, ...clean, updated_at: new Date().toISOString() };
     const taskOrder = st.taskOrder.includes(taskId) ? st.taskOrder : [taskId, ...st.taskOrder].slice(0, 50);
     const interventions = { ...st.interventions };
     if (TERMINAL_STATES.has(task.state)) {

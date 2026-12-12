@@ -170,6 +170,16 @@ class MemoryService:
                                   provenance="observed", source_url=row.final_url, task_id=task_id,
                                   session_id=session_id)
 
+    async def set_environment(self, task_id: str, environment: str, apps: Optional[list] = None) -> None:
+        async with _session() as db:
+            row = await db.get(BrowserTask, task_id)
+            if row is None:
+                return
+            row.environment = environment[:16]
+            if apps:
+                row.apps = list(dict.fromkeys([*(row.apps or []), *[str(a)[:120] for a in apps]]))[:10]
+            await db.commit()
+
     async def mark_resumed(self, new_task_id: str, old_task_id: str, user_id: str) -> None:
         """Link a continuation to the task it resumes; the old task stops being 'unfinished'."""
         async with _session() as db:
@@ -477,7 +487,7 @@ def task_to_dict(t: BrowserTask) -> dict:
     return {"id": t.id, "session_id": t.session_id, "instruction": t.instruction, "status": t.status,
             "outcome_summary": t.outcome_summary, "verified": bool(t.verified), "final_url": t.final_url,
             "sites": t.sites or [], "checkpoint": t.checkpoint or {}, "error": t.error,
-            "resumed_from": t.resumed_from,
+            "resumed_from": t.resumed_from, "environment": t.environment or "browser", "apps": t.apps or [],
             "created_at": t.created_at.isoformat() + "Z" if t.created_at else None,
             "updated_at": t.updated_at.isoformat() + "Z" if t.updated_at else None,
             "completed_at": t.completed_at.isoformat() + "Z" if t.completed_at else None}

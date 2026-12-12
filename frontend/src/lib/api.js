@@ -81,6 +81,22 @@ export const browserApi = {
   close: () => http.post('/browser/close', { confirm: true }).then((r) => r.data),
 };
 
+// ── Desktop applications, authorized folders, emergency stop ──
+export const desktopApi = {
+  status: () => http.get('/desktop/status').then((r) => r.data),
+  update: (patch) => http.put('/desktop/settings', patch).then((r) => r.data),
+  apps: (refresh = false) => http.get('/desktop/apps', { params: { refresh }, timeout: 60000 }).then((r) => r.data),
+  authorizedApps: () => http.get('/desktop/apps/authorized').then((r) => r.data.apps),
+  revokeApp: (id) => http.delete(`/desktop/apps/authorized/${encodeURIComponent(id)}`).then((r) => r.data),
+  folders: () => http.get('/desktop/folders').then((r) => r.data.folders),
+  addFolder: (body) => http.post('/desktop/folders', body).then((r) => r.data),
+  updateFolder: (id, patch) => http.patch(`/desktop/folders/${id}`, patch).then((r) => r.data),
+  removeFolder: (id) => http.delete(`/desktop/folders/${id}`).then((r) => r.data),
+  searchFiles: (q) => http.get('/desktop/files/search', { params: { q } }).then((r) => r.data),
+  tasks: () => http.get('/desktop/tasks').then((r) => r.data.tasks),
+  emergencyStop: () => http.post('/desktop/emergency-stop').then((r) => r.data),
+};
+
 // ── Memory, history, documents ──
 export const memoryApi = {
   tasks: (params = {}) => http.get('/memory/tasks', { params: { limit: 200, ...params } }).then((r) => r.data.tasks),

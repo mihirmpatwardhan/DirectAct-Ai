@@ -189,6 +189,8 @@ class InterventionRequestedEvent(BaseEvent):
     timeout_seconds: float
     created_at: datetime
     deadline_at: datetime            # server-side deadline (UI countdown only displays it)
+    # Structured review data for approval cards (desktop: recipient, subject, attachments, application …).
+    details: dict = Field(default_factory=dict)
 
 
 class InterventionResolvedEvent(BaseEvent):

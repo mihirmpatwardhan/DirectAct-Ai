@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  AlertTriangle, AppWindow, HelpCircle, KeyRound, Mic, MicOff, Send, ShieldAlert, ShieldCheck, Square, Bot,
+  AlertTriangle, AppWindow, HelpCircle, KeyRound, Mic, MicOff, Paperclip, Send, ShieldAlert, ShieldCheck, Square, Bot,
 } from 'lucide-react';
 import { secondsRemaining, formatClock } from '../../lib/countdown.js';
 import { interventionMeta } from '../../lib/taskModel.js';
@@ -80,7 +80,7 @@ export function InterventionCard({ item }) {
   const urgent = left <= 20;
   const pct = Math.max(0, Math.min(100, (left / (item.timeout_seconds || 120)) * 100));
   const quick = item.options.filter((o) => o !== 'Cancel');
-  const primary = (o) => ['Approve', 'Continue', 'Done', 'Accept', 'Retry'].includes(o);
+  const primary = (o) => ['Approve', 'Continue', 'Done', 'Accept', 'Retry', 'Allow once'].includes(o);
 
   return (
     <motion.section
@@ -113,6 +113,7 @@ export function InterventionCard({ item }) {
 
         <p id={`ivm-${item.intervention_id}`} className="intervention-message mt-3 whitespace-pre-line text-[15px] leading-relaxed text-text/90">{item.message}</p>
         <div className="mt-1.5 -ml-2"><SpeakerButton speakKey={speakKey} source="intervention" id={item.intervention_id} text={spoken} /></div>
+        {item.details && Object.keys(item.details).length > 0 && <ReviewDetails details={item.details} />}
 
         {quick.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
@@ -147,7 +148,7 @@ export function InterventionCard({ item }) {
           <div className="flex-1" />
           <button onClick={() => sendCancelTask(item.task_id)}
             className="flex h-10 items-center gap-2 rounded-full px-3.5 text-[13px] text-muted hover:bg-danger-soft hover:text-danger"
-            title="Stop this task — Chrome stays open">
+            title="Stop this task — your apps and Chrome stay open">
             <Square size={12} fill="currentColor" /> Stop task
           </button>
         </div>
@@ -156,5 +157,56 @@ export function InterventionCard({ item }) {
         )}
       </div>
     </motion.section>
+  );
+}
+
+/**
+ * What exactly will happen, read from the application window itself (not from the AI model's plan):
+ * the email draft for a send approval, the application for an app permission, the file for a file action.
+ */
+function ReviewDetails({ details }) {
+  const d = details;
+  const rows = [];
+  if (d.application) rows.push(['Application', d.application]);
+  if (d.recipient !== undefined && d.type === 'email_send') rows.push(['To', d.recipient || '(empty)']);
+  if (d.subject) rows.push(['Subject', d.subject]);
+  if (d.destination) rows.push(['Sent to', d.destination]);
+  if (d.expected_result) rows.push(['Result', d.expected_result]);
+  const files = d.attachments || d.files || [];
+  if (!rows.length && !files.length && !d.body_preview && !d.apps) return null;
+  return (
+    <div className="review-details mt-3 rounded-ctl border border-line bg-bg px-3.5 py-3 text-[13.5px]">
+      {d.type === 'email_send' && (
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">Draft in the application — check before approving</p>
+      )}
+      <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-faint">{k}</dt>
+            <dd className="min-w-0 break-words">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {d.body_preview && (
+        <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded bg-raised px-2.5 py-2 text-muted">{d.body_preview}</p>
+      )}
+      {files.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {files.map((f) => (
+            <li key={f.path || f.name} className="flex items-center gap-2">
+              <Paperclip size={13} className="shrink-0 text-ember" />
+              <span className="min-w-0 flex-1 truncate" title={f.path || f.name}>{f.name}</span>
+              {f.size_label && <span className="text-[12px] text-faint">{f.size_label}</span>}
+              {f.verified !== undefined && (
+                <span className={cx('text-[12px]', f.verified ? 'text-signal' : 'text-amber')}>
+                  {f.verified ? 'visible in the draft' : 'not confirmed in the window'}
+                </span>
+              )}
+              {f.folder && <span className="text-[12px] text-faint">{f.folder}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

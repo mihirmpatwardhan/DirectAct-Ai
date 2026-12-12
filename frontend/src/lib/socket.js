@@ -50,6 +50,33 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
         },
       });
       break;
+    case 'task_route':
+      // How the request will be done: chosen environment, the alternatives considered and why.
+      store.upsertTask(evt.task_id, {
+        session_id: sid, route: evt.route,
+        routing: {
+          route: evt.route, reason: evt.reason ?? '', blocked: !!evt.blocked, limitation: evt.limitation ?? '',
+          candidates: Array.isArray(evt.candidates) ? evt.candidates : [],
+          subtasks: Array.isArray(evt.subtasks) ? evt.subtasks : [], understoodBy: evt.understood_by ?? '',
+        },
+      });
+      break;
+    case 'task_progress':
+      if (evt.task_id && evt.environment === 'desktop') {
+        store.upsertTask(evt.task_id, {
+          app: evt.app || undefined, window: evt.window || undefined,
+          accessibility: evt.accessibility || undefined,
+          attachments: Array.isArray(evt.attachments) ? evt.attachments : undefined,
+        });
+      }
+      break;
+    case 'emergency_stop_result':
+      store.addLocalMessage(sid, {
+        id: `stop-${Date.now()}`, session_id: sid, role: 'assistant', local: true, created_at: new Date().toISOString(),
+        content: `⏹️ Emergency stop: ${evt.stopped?.length ? `${evt.stopped.length} task(s) stopped` : 'no task was running'}. `
+          + 'No further actions will be taken; your applications and browser were left as they are.',
+      });
+      break;
     case 'task_step_started':
     case 'task_step_completed':
       store.applyStep({ ...evt, session_id: sid });
@@ -68,7 +95,7 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
       if (evt.outcome === 'timed_out') {
         store.addLocalMessage(sid, {
           id: `notice-${evt.intervention_id}`, session_id: sid, role: 'assistant', local: true,
-          content: `⏸️ ${evt.message} Your browser was left open.`, created_at: new Date().toISOString(),
+          content: `⏸️ ${evt.message} Your browser and applications were left open.`, created_at: new Date().toISOString(),
         });
       }
       break;
@@ -78,7 +105,12 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
       else store.setInterventionFeedback(evt.intervention_id, evt.message, false);
       break;
     case 'viewport_screenshot':
-      if (evt.data) store.setViewport({ data: evt.data, label: evt.label, timestamp: evt.timestamp, format: evt.format || 'jpeg' });
+      if (evt.data) {
+        store.setViewport({
+          data: evt.data, label: evt.label, timestamp: evt.timestamp, format: evt.format || 'jpeg',
+          environment: evt.environment || 'browser',
+        });
+      }
       break;
     case 'system_status':
     case 'status': {
@@ -177,6 +209,9 @@ export const sendReply = (interventionId, taskId, text, channel) => {
 };
 
 export const sendCancelTask = (taskId) => socket.send({ type: 'cancel_task', task_id: taskId });
+
+/** Emergency stop: cancels every running task of this user and refuses further desktop actions. */
+export const sendEmergencyStop = () => socket.send({ type: 'emergency_stop' });
 
 /** Keep the socket bound to the active conversation for the whole signed-in app. */
 export function useSessionSocket(sessionId) {

@@ -171,6 +171,7 @@ class InterventionRequest:
     created_at: datetime
     deadline_at: datetime
     validator: Optional[Callable[[str], Optional[str]]] = None
+    details: dict = field(default_factory=dict)      # structured review data for the approval card
     status: InterventionStatus = InterventionStatus.PENDING
     response: Optional[InterventionResponse] = None
     future: Optional[asyncio.Future] = field(default=None, repr=False)
@@ -191,6 +192,7 @@ class InterventionRequest:
             timeout_seconds=self.timeout_seconds,
             created_at=self.created_at,
             deadline_at=self.deadline_at,
+            details=dict(self.details or {}),
         ).to_ws_payload()
 
 
@@ -316,6 +318,7 @@ class HumanInterventionManager:
         options: Optional[list[str]] = None,
         allow_free_text: bool = True,
         validator: Optional[Callable[[str], Optional[str]]] = None,
+        details: Optional[dict] = None,
     ) -> InterventionResponse:
         """Pause the task, ask the user and wait (≤ timeout) for a validated reply.
 
@@ -349,6 +352,7 @@ class HumanInterventionManager:
             created_at=created_wall,
             deadline_at=created_wall + timedelta(seconds=self.timeout_seconds),
             validator=validator,
+            details=dict(details or {}),
             future=asyncio.get_running_loop().create_future(),
         )
 

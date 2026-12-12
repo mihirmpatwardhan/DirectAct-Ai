@@ -11,6 +11,7 @@ import { memoryApi, errorMessage, http } from '../../lib/api.js';
 import { isSpeechRecognitionSupported } from '../../lib/voice.js';
 import { useSpeech, setVoicePrefs } from '../../lib/speech.js';
 import { SpeakerButton } from '../workspace/SpeakerButton.jsx';
+import { DesktopSettings } from './DesktopSettings.jsx';
 import { cx, initials, toDate } from '../../lib/format.js';
 
 function Section({ icon: Icon, title, children, desc }) {
@@ -100,6 +101,8 @@ export default function SettingsPage() {
             ))}
           </div>
         </Section>
+
+        <DesktopSettings Section={Section} Toggle={Toggle} />
 
         <VoiceSettings />
 

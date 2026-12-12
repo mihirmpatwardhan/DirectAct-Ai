@@ -154,6 +154,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 elif event_type == "cancel_task":
                     await _handle_cancel_task(session_id, user_id, payload.get("task_id", ""))
 
+                elif event_type == "emergency_stop":
+                    await _handle_emergency_stop(session_id, user_id)
+
                 elif event_type == "connect_browser":
                     await _handle_connect_browser(session_id, user_id)
 
@@ -279,7 +282,8 @@ async def _start_chat_job(session_id: str, user_content: str, target_engine, use
     if len(user_content) > MAX_CHAT_CHARS:
         await _send_notice(session_id, f"⚠️ That message is too long (limit {MAX_CHAT_CHARS:,} characters).")
         return
-    if target_engine not in (None, "auto", "web"):
+    # auto = universal routing; web/desktop/file/hybrid = the user's explicit environment choice (advanced).
+    if target_engine not in (None, "auto", "web", "desktop", "file", "hybrid"):
         target_engine = None
     if limiter.hit(f"chat:{user_id}", limit=20, window_s=60):
         await _send_notice(session_id, "⏳ You're sending instructions very quickly — wait a moment and try again.")
@@ -302,7 +306,7 @@ async def _start_chat_job(session_id: str, user_content: str, target_engine, use
                 target_engine=target_engine, user_id=user_id, resume_task_id=resume_task_id,
             )
         except asyncio.CancelledError:
-            await _send_notice(session_id, "⏹️ Task cancelled. Your browser was left open.")
+            await _send_notice(session_id, "⏹️ Task cancelled. Your browser and applications were left open.")
         except Exception as exc:
             logger.error(f"Chat job failed in session {session_id}: {exc}", exc_info=True)
             await manager.send_error(session_id, f"Error processing message: {str(exc)[:150]}")
@@ -346,6 +350,25 @@ async def _handle_cancel_task(session_id: str, user_id: str, task_id: str) -> No
     stopped = await task_lifecycle.stop(task_id, TaskState.CANCELLED, "Cancelled by user")
     if not stopped:
         await manager.send_error(session_id, f"Task already {record.state.value}")
+
+
+async def _handle_emergency_stop(session_id: str, user_id: str) -> None:
+    """Stop button: refuse every further desktop action and cancel all of this user's running tasks."""
+    from app.services.desktop import runtime as desktop_runtime
+    stopped_desktop = desktop_runtime.emergency_stop(user_id)
+    stopped = []
+    for record in task_lifecycle.active_for_user(user_id):
+        if await task_lifecycle.stop(record.task_id, TaskState.CANCELLED, "Emergency stop"):
+            stopped.append(record.task_id)
+    try:
+        from app.services.audit_log import audit_logger
+        audit_logger.append(action_id="emergency-stop", session_id=session_id, check_name="emergency_stop",
+                            verdict="BLOCK", risk_level="high",
+                            reason=f"User pressed Stop: {len(set(stopped) | set(stopped_desktop))} task(s) stopped")
+    except Exception:
+        pass
+    await manager.send_to_session(session_id, {"type": "emergency_stop_result", "stopped": sorted(set(stopped) |
+                                                                                                set(stopped_desktop))})
 
 
 async def _handle_chat_message(
@@ -433,6 +456,15 @@ async def _handle_chat_message(
             # Deterministic, memory-grounded reply (no records, ambiguity, or no LLM):
             # nothing is invented.
             full_response = orch_result.output
+            await manager.send_text_chunk(session_id, full_response, msg_id)
+            await manager.send_stream_end(session_id, msg_id)
+        elif orch_result.task_type in ("desktop", "file", "hybrid"):
+            out = orch_result.output or ""
+            icon = {"completed": "✅", "completed_unverified": "⚠️", "denied": "🛑", "blocked": "🛡️",
+                    "cancelled": "⏹️", "terminated": "⏹️", "failed": "⚠️"}.get(orch_result.status, "ℹ️")
+            if orch_result.status == "completed_unverified":
+                out = f"{out}\n\n(I could not fully verify this on screen — please check.)"
+            full_response = f"{icon} {out}".strip()
             await manager.send_text_chunk(session_id, full_response, msg_id)
             await manager.send_stream_end(session_id, msg_id)
         elif orch_result.task_type == "web":

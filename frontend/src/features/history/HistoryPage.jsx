@@ -9,7 +9,7 @@ import { Button, IconButton } from '../../components/ui/Button.jsx';
 import { confirmAction } from '../../components/ui/Confirm.jsx';
 import { toast } from '../../components/ui/Toast.jsx';
 import { memoryApi, errorMessage } from '../../lib/api.js';
-import { canResume, isActive, memoryStatus, provenanceLabel } from '../../lib/taskModel.js';
+import { canResume, isActive, memoryStatus, provenanceLabel, routeMeta } from '../../lib/taskModel.js';
 import { cx, relativeTime, toDate } from '../../lib/format.js';
 import { useApp } from '../../store/app.js';
 import { TaskDetail } from './TaskDetail.jsx';
@@ -20,12 +20,16 @@ const FILTERS = [
   ['open', 'Unfinished'],
   ['done', 'Completed'],
   ['stopped', 'Failed / stopped'],
+  ['browser', 'Browser'],
+  ['desktop', 'Desktop & files'],
 ];
 
 function inFilter(t, f) {
   if (f === 'open') return ['terminated', 'failed', 'cancelled', 'waiting', 'running'].includes(t.status);
   if (f === 'done') return t.status === 'completed';
   if (f === 'stopped') return ['failed', 'terminated', 'cancelled'].includes(t.status);
+  if (f === 'browser') return (t.environment || 'browser') === 'browser';
+  if (f === 'desktop') return ['desktop', 'file', 'hybrid'].includes(t.environment);
   return true;
 }
 
@@ -139,7 +143,7 @@ export default function HistoryPage() {
           {tasks && visible.length === 0 && (
             <EmptyState icon={History} title={tasks.length ? 'No tasks match this filter' : 'No tasks yet'}
               action={!tasks.length && <Button variant="primary" onClick={() => navigate('/app')}>Give your first instruction</Button>}>
-              {tasks.length ? 'Try another filter.' : 'Everything you ask Direct Act to do in the browser is remembered here — only for you.'}
+              {tasks.length ? 'Try another filter.' : 'Everything you ask Direct Act to do — in the browser, in desktop apps or with your files — is remembered here, only for you.'}
             </EmptyState>
           )}
           {groups.map((g) => (
@@ -155,6 +159,8 @@ export default function HistoryPage() {
                         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-faint">
                           <Pill tone={st.tone}>{st.text}</Pill>
                           <span>{relativeTime(t.created_at)}</span>
+                          <span className="rounded-full border border-line px-2 py-0.5">{routeMeta(t.environment || 'browser').label}</span>
+                          {(t.apps || []).slice(0, 2).map((a) => <span key={a} className="hidden truncate sm:inline">{a}</span>)}
                           {t.sites.slice(0, 2).map((s) => <span key={s} className="hidden truncate sm:inline">{s}</span>)}
                         </div>
                       </button>

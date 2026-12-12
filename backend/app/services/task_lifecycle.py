@@ -135,6 +135,9 @@ class TaskLifecycleManager:
             raise KeyError(f"Unknown task {task_id}")
         return record
 
+    def active_for_user(self, user_id: str) -> list[TaskRecord]:
+        return [t for t in self._tasks.values() if t.user_id == user_id and not t.is_terminal]
+
     def active_for_session(self, session_id: str) -> list[TaskRecord]:
         return [t for t in self._tasks.values() if t.session_id == session_id and not t.is_terminal]
 

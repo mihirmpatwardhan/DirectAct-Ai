@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Globe2, Mic, Sparkles, Square } from 'lucide-react';
+import { AppWindow, ArrowUp, FolderOpen, Globe2, Mic, Sparkles, Square } from 'lucide-react';
 import { IconButton } from '../../components/ui/Button.jsx';
 import { createRecognizer, isSpeechRecognitionSupported } from '../../lib/voice.js';
 import { cx } from '../../lib/format.js';
 import { useApp } from '../../store/app.js';
 
+// Auto routing is the default: Direct Act decides between the browser, desktop applications and your files.
+// The other modes are the advanced environment selector.
 const MODES = [
-  { id: 'auto', label: 'Auto', icon: Sparkles, hint: 'Answers questions, or works in the browser when needed' },
-  { id: 'web', label: 'Browser task', icon: Globe2, hint: 'Always do this in Chrome' },
+  { id: 'auto', label: 'Auto', icon: Sparkles, hint: 'Answers questions, or picks the browser, a desktop app or your files' },
+  { id: 'web', label: 'Browser', icon: Globe2, hint: 'Always do this in Chrome' },
+  { id: 'desktop', label: 'Desktop', icon: AppWindow, hint: 'Use an application on this PC (turn on in Settings → Desktop & files)' },
+  { id: 'file', label: 'Files', icon: FolderOpen, hint: 'Work with files in the folders you authorized' },
 ];
 
 /**
@@ -70,7 +74,7 @@ export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
           }}
-          placeholder={listening ? 'Listening…' : 'Tell Direct Act what to do — e.g. “find a review of the Model X shoe”'}
+          placeholder={listening ? 'Listening…' : 'Tell Direct Act what to do — e.g. “email my latest report PDF to my professor”'}
           maxLength={8000}
           enterKeyHint="send"
           className="block max-h-[220px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-1 pt-4 text-[16px] leading-relaxed outline-none placeholder:text-faint"
@@ -85,7 +89,7 @@ export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }
                   className={cx('flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors',
                     on ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text')}>
                   <Icon size={14} className={on ? 'text-ember' : ''} />
-                  <span className={m.id === 'web' ? 'hidden min-[380px]:inline' : ''}>{m.label}</span>
+                  <span className={m.id === 'auto' ? '' : 'hidden sm:inline'}>{m.label}</span>
                 </button>
               );
             })}
@@ -97,7 +101,7 @@ export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }
           </IconButton>
           {activeTaskId ? (
             <button onClick={() => onStop(activeTaskId)} aria-label="Stop the running task"
-              title="Stop the running task (Chrome stays open)"
+              title="Stop the running task (your apps and Chrome stay open)"
               className="grid size-10 place-items-center rounded-full border border-danger/40 bg-danger-soft text-danger">
               <Square size={14} fill="currentColor" />
             </button>

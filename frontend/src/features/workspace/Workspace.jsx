@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence } from 'motion/react';
 import {
-  Activity, ArrowDown, AppWindow, FileSearch, Globe2, History as HistoryIcon, Mail, MessagesSquare, CirclePlay, Search, Volume2, VolumeX, WifiOff,
+  Activity, ArrowDown, AppWindow, OctagonX, FileSearch, FolderOpen, Globe2, History as HistoryIcon, Mail, MessagesSquare, Search, Volume2, VolumeX, WifiOff,
 } from 'lucide-react';
 import { useApp } from '../../store/app.js';
 import { useBrowser } from '../../store/browser.js';
-import { sessionsApi, errorMessage } from '../../lib/api.js';
-import { sendChat, sendCancelTask } from '../../lib/socket.js';
+import { sessionsApi, desktopApi, errorMessage } from '../../lib/api.js';
+import { sendChat, sendCancelTask, sendEmergencyStop } from '../../lib/socket.js';
 import { isActive, taskPhase } from '../../lib/taskModel.js';
 import { cx, relativeTime } from '../../lib/format.js';
 import { useSpeech, setVoicePrefs, stop as stopVoice } from '../../lib/speech.js';
@@ -24,11 +24,12 @@ import { toast } from '../../components/ui/Toast.jsx';
 import { Spinner } from '../../components/ui/Spinner.jsx';
 
 const SUGGESTIONS = [
+  { icon: Mail, text: 'Find my test report PDF, open the practice email application, prepare an email, attach the report and ask me before sending' },
+  { icon: FolderOpen, text: 'Open the latest invoice in my Documents folder' },
+  { icon: FileSearch, text: 'Summarise my latest meeting notes file' },
+  { icon: AppWindow, text: 'Open Notepad and write a shopping list for the week' },
   { icon: Search, text: 'Search the web for the best-reviewed noise-cancelling headphones under $200' },
-  { icon: FileSearch, text: 'Open this PDF and tell me what it says about cancellation: ' },
   { icon: Globe2, text: 'Go to wikipedia.org and summarize today’s featured article' },
-  { icon: Mail, text: 'Email priya at example dot com that the invoice is paid — show me the draft before sending' },
-  { icon: CirclePlay, text: 'Play the official trailer of the latest Marvel movie on YouTube' },
   { icon: HistoryIcon, text: 'What did I work on earlier?' },
 ];
 
@@ -108,7 +109,7 @@ export default function Workspace() {
     useApp.getState().addLocalMessage(sid, {
       id: `local-${Date.now()}`, session_id: sid, role: 'user', content: text, local: true, created_at: new Date().toISOString(),
     });
-    sendChat(sid, text, { targetEngine: mode === 'web' ? 'web' : undefined });
+    sendChat(sid, text, { targetEngine: mode && mode !== 'auto' ? mode : undefined });
   }, [navigate, setActiveSession]);
 
   // Auto-scroll when the user is near the bottom
@@ -144,6 +145,12 @@ export default function Workspace() {
             <span className={cx('size-1.5 rounded-full', browserStatus?.connected ? 'bg-signal' : hasProfile ? 'bg-amber' : 'bg-faint')} />
             {browserStatus?.connected ? 'Chrome connected' : hasProfile ? 'Chrome ready' : 'No Chrome profile'}
           </NavLink>
+          {activeTask && ['desktop', 'file', 'hybrid'].includes(activeTask.route) && (
+            <button onClick={sendEmergencyStop} title="Emergency stop: cancel every running task and refuse further actions"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-danger/50 bg-danger-soft px-3 text-[12.5px] font-semibold text-danger">
+              <OctagonX size={15} /> Stop
+            </button>
+          )}
           {phase && (
             <button onClick={() => setLivePanelOpen(true)} className="xl:hidden" aria-label="Show live task progress">
               <Pill tone={phase.tone} dot={isActive(currentTask)}>{phase.label}</Pill>
@@ -218,7 +225,7 @@ function LivePanel({ tasks }) {
   return (
     <>
       <div>
-        <h2 className="mb-2.5 font-sans text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">Browser view</h2>
+        <h2 className="mb-2.5 font-sans text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">Live view</h2>
         <LiveView />
       </div>
       <div>
@@ -272,15 +279,27 @@ function ConversationList({ onPick }) {
 
 function Welcome({ hasProfile, connected }) {
   const setDraft = useApp((s) => s.setComposerDraft);
+  const [desktopOn, setDesktopOn] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    desktopApi.status().then((d) => { if (alive) setDesktopOn(!!d.enabled); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   return (
     <div className="my-auto py-6">
       <LogoMark size={52} animated />
       <h2 className="mt-5 text-fluid-h1 font-semibold">What should we get done?</h2>
-      <p className="mt-2 max-w-lg text-muted">Describe it like you would to a person. Direct Act works in your Chrome and shows every step here.</p>
+      <p className="mt-2 max-w-lg text-muted">Describe it like you would to a person. Direct Act decides whether to use your Chrome, an application on this PC or your files, asks before anything consequential, and shows every step here.</p>
       {!hasProfile && (
         <NavLink to="/app/browser" className="mt-5 flex items-center gap-3 rounded-[16px] border border-amber/40 bg-amber-soft p-4 text-sm">
           <AppWindow size={20} className="shrink-0 text-amber" />
-          <span className="flex-1"><strong className="font-semibold">Choose a Chrome profile first.</strong> Browser tasks need one profile you authorize.</span>
+          <span className="flex-1"><strong className="font-semibold">Choose a Chrome profile for browser tasks.</strong> Browser tasks need one profile you authorize.</span>
+        </NavLink>
+      )}
+      {!desktopOn && (
+        <NavLink to="/app/settings#desktop" className="mt-3 flex items-center gap-3 rounded-[16px] border border-line bg-surface p-4 text-sm">
+          <FolderOpen size={20} className="shrink-0 text-ember" />
+          <span className="flex-1"><strong className="font-semibold">Desktop apps and files are off.</strong> Turn them on and choose the folders Direct Act may use in Settings → Desktop &amp; files.</span>
         </NavLink>
       )}
       {hasProfile && !connected && (

@@ -31,6 +31,9 @@ class BrowserTask(Base):
     checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     resumed_from: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # Where the task ran: browser | desktop | file | hybrid (older rows: browser). apps = applications used.
+    environment: Mapped[str] = mapped_column(String(16), default="browser")
+    apps: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

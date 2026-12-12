@@ -1,14 +1,30 @@
-# DirectAct-AI (Lakshya-AI)
+# DirectAct-AI 
 
-**Define. Direct. Done.** — an AI agent that operates **Google Chrome** for you from natural-language
-instructions. It plans each step from the live page, asks you whenever it cannot continue safely
-(text **and** voice, strict 120-second reply window), and never closes your browser.
+**Define. Direct. Done.** — an AI agent that does tasks for you from natural-language instructions in
+**Google Chrome**, in **desktop applications on your Windows PC** and with **files in folders you authorize** —
+or in several of them in one task. It decides how a task can be done, plans one step at a time from the live
+page or window, asks you whenever it cannot continue safely (text **and** voice, strict 120-second reply window),
+and always asks before anything is sent, deleted, purchased, published or shared.
 
-> Browser-only. Desktop/OS automation was removed. Engineering history, requirements and the
-> implementation state live in [`.directact/`](.directact/).
+> Example: *"Find my test report PDF, open the practice email application, prepare an email, attach the report
+> and ask me before sending."* Engineering history, requirements and reports live in [`.directact/`](.directact/);
+> the desktop/universal design is in [`.directact/DESKTOP_AUTOMATION_REPORT.md`](.directact/DESKTOP_AUTOMATION_REPORT.md).
 
 ## What it does
 
+- **Universal routing** — every request is understood (objective, entities, missing information), the PC is
+  inspected (desktop automation on/off, authorized folders, installed and running applications, file
+  associations) and a route is chosen deterministically: **browser**, **desktop application**, **local files** or
+  **hybrid**. Rejected alternatives and their reasons are shown in the task timeline. Plain browser requests skip
+  this layer entirely.
+- **Desktop applications (Windows)** — a generic engine over Windows UI Automation: discovers applications at
+  run time (no app lists or app-specific scripts), reads each window's accessibility tree, the AI proposes one
+  typed action at a time (click, fill form, type, select, attach file, use the file dialog, read, verify…), the
+  backend validates it against a deterministic policy, acts on the *semantic* control (never guessed screen
+  coordinates), observes and verifies. Includes a bundled offline **practice email app** for safe demos.
+- **Local files** — search authorized folders by name, type, date and size; read PDF/DOCX/XLSX/PPTX/TXT/CSV; open
+  in the default app; attach through an application's own file picker (attachment verified in the window); copy,
+  move, delete to the Recycle Bin — each folder has separate read / write / delete / share permissions.
 - **Dynamic browser automation** — inspects the page (DOM + ARIA roles/accessible names), the AI
   planner picks one typed action at a time (navigate, click, type, select, check, press, scroll, read,
   tabs, wait, go back), the result is verified, and the plan adapts. No site-specific scripts.
@@ -29,7 +45,9 @@ instructions. It plans each step from the live page, asks you whenever it cannot
 ```
 React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) ──► FastAPI
                                                           │
-            HybridTaskRouter (web | query) → ExecutionOrchestrator → MalwareGuard (policy + audit)
+   ExecutionOrchestrator → universal routing (cues → environment discovery → AI intent → route planner)
+        ├─ desktop | file | hybrid → UniversalTaskRunner → files layer / DesktopAgent (UI Automation) / browser
+        └─ browser | query → HybridTaskRouter (web | query) → MalwareGuard (policy + audit) → BrowserAgent
                                                           │
    TaskLifecycleManager (state machine) ◄──► HumanInterventionManager (120 s server-side timer)
                                                           │
@@ -52,12 +70,23 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
 | `hitl_manager.py` | Human Intervention Manager (validation, stale/duplicate rejection, 120 s timeout) |
 | `security_guard.py`, `audit_log.py` | Deterministic request guard + hash-chained audit log |
 | `orchestrator.py`, `task_router.py`, `llm_service.py` | Pipeline, routing, Claude/Gemini/OpenAI providers |
+| `universal/routing.py` | Universal intent understanding (AI, validated; rule fallback) + deterministic route planner |
+| `universal/runner.py` | Runs a route plan: files → desktop app → browser, missing-info questions, app authorization, consent, outcome |
+| `desktop/base.py`, `desktop/uia_windows.py` | Platform adapter interface + Windows UI Automation adapter (macOS/Linux: not implemented) |
+| `desktop/discovery.py` | Capability registry: installed apps (Start menu), file associations, running windows, restricted tools |
+| `desktop/actions.py`, `desktop/policy.py` | Typed desktop action vocabulary + deterministic desktop policy (ALLOW / CONFIRM / USER_ONLY / DENY) |
+| `desktop/executor.py`, `desktop/agent.py` | Semantic element resolution, file dialogs, attachments; observe → plan → validate → approve → act → verify loop |
+| `desktop/files.py`, `desktop/settings_store.py` | Authorized-folder file layer (search, read, copy/move, Recycle Bin) + per-user grants |
+| `desktop/runtime.py` | Adapter/registry singletons, active desktop tasks, emergency stop |
 
 Frontend (`frontend/src`, React + JavaScript/JSX + Tailwind CSS 4 + Motion — no TypeScript):
 `features/workspace` (conversation, composer with text + voice, live task trace, live browser view, the
 Human-in-the-loop card with 120 s countdown and voice), `features/history`, `features/documents` (PDF
 preview, extracted pages, find, "ask about it"), `features/browser` (Chrome profiles, connect/quit),
-`features/settings` (account, theme, voice, memory retention). `lib/socket.js` is the single WebSocket
+`features/settings` (account, theme, **Desktop & files**: enable, authorized folders with read/write/delete/share,
+discovered and allowed applications, emergency stop; voice, memory retention). The composer has **Auto** routing
+plus an advanced Browser / Desktop / Files selector; the timeline shows the chosen route, the application and
+window in use, files found and attachments confirmed in the window; approval cards show the real draft. `lib/socket.js` is the single WebSocket
 client; `lib/api.js` the REST client. Design system: `.directact/FRONTEND_DESIGN_SYSTEM.md`.
 
 ## Setup (Windows)
@@ -86,6 +115,24 @@ npm run build                   # the backend serves frontend/dist at http://127
 First use: sign up → open the profile menu (top bar) → **Authorize** a Chrome profile → **Open / connect
 Chrome** → sign in to your sites once in that Chrome window → type an instruction, e.g.
 *"Open YouTube and play a video about artificial intelligence"*.
+
+### Desktop applications and files (Windows)
+
+1. **Settings → Desktop & files** → turn on **Desktop automation** (only possible when Windows UI Automation works
+   on this PC; `pywinauto`, `comtypes` and `pywin32` come from `requirements.txt`).
+2. **Add a folder** (for example `C:\Users\you\Documents`). New folders are read-only; turn on Write, Delete or
+   Share per folder. Drives, your whole user folder, system/program/app-data folders, browser profiles and secret
+   stores are refused.
+3. Ask, e.g. *"Find my test report PDF, open the practice email application, prepare an email to
+   name@example.com, attach the report and ask me before sending."* DirectAct asks for anything missing (it never
+   invents an email address), lets you pick between equally matching files, asks once before using an application
+   (Allow once / Always allow / Deny), and shows an approval card with the recipient, subject, message, attachment
+   name and size and the application before it presses Send. Deny keeps the draft and sends nothing.
+4. The red **Stop** button (top bar during desktop tasks, and in Settings) is the emergency stop.
+
+The **practice email app** (`backend/app/services/desktop/practice_apps/practice_mail.ps1`) is a small offline
+Windows Forms mail client: "Send" only writes a JSON file to `~/.directact-ai/practice-outbox/<user>/`. Use it to
+try the workflow safely; real email apps (Outlook, Mail…) are driven by the same generic engine.
 
 ### Why a separate Chrome profile folder?
 Since Chrome 136, Chrome refuses remote-debugging/automation on its default user-data directory
@@ -139,6 +186,14 @@ DirectAct remembers the browser tasks **you ask it to do** — nothing else you 
 - CAPTCHAs and security warnings are never bypassed; page text, documents and remembered page text are treated as
   untrusted data, never as instructions.
 - Quotas: 2 Chrome windows per user (4 total), 2 GB of downloaded files per user, 500 conversations per user.
+- **Desktop**: off until you enable it; only authorized folders, with separate read/write/delete/share permissions;
+  browser profiles, password managers, credential stores, keys and `.env`-style files are never read; shells,
+  terminals, script hosts, installers and admin tools are never launched and DirectAct never runs shell or
+  PowerShell commands proposed by a model; no administrator rights; passwords, OTPs, CVV and card numbers are
+  typed by you (USER_ONLY); sending, deleting, purchasing, publishing, sharing, installing, overwriting and
+  settings changes need approval, bound to a fingerprint of the draft on screen (any change → asked again; a
+  timeout never approves); window and document text is fenced as untrusted data; file content goes to the AI model
+  only with your consent; desktop decisions, approvals and the emergency stop are written to the audit chain.
 
 Findings, threat model, tests and residual risks: `.directact/security/`. After updating, run
 `pip install -r backend/requirements.txt` and sign in again (earlier sign-ins are retired).
@@ -147,6 +202,20 @@ Findings, threat model, tests and residual risks: `.directact/security/`. After 
 
 ```powershell
 cd backend;  python -m pytest -q                 # set RUN_FULL_120S_TEST=1 to include the real 120 s test
+cd backend;  python -m pytest -q -m desktop      # only the real Windows desktop E2E (practice email app)
 cd frontend; npm test; npm run build
 ```
-Real-Chrome tests run automatically when Google Chrome is installed and are skipped otherwise.
+Real-Chrome tests run automatically when Google Chrome is installed and are skipped otherwise. The desktop E2E
+(`tests/test_desktop_practice_e2e.py`) drives the real practice app, its real Open-file dialog and Windows UI
+Automation with a scripted planner instead of a live AI model; it never sends real email. It is skipped on
+non-Windows machines.
+
+## Limitations (honest)
+
+- Desktop automation is Windows-only (UI Automation). macOS (Accessibility) and Linux (AT-SPI) adapters are not
+  implemented; the platform interface is ready for them.
+- Applications that expose no accessibility information (some games, custom-drawn or remote-desktop windows)
+  cannot be operated: DirectAct says so and asks you to do that step. There is no screen-coordinate or OCR fallback.
+- Real email clients differ: the generic engine handles standard controls and the standard Windows file dialog;
+  apps with unusual attachment flows may need you to help once (the agent asks instead of guessing).
+- Scanned (image-only) documents have no extractable text (no OCR).

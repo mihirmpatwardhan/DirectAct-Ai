@@ -12,10 +12,35 @@ const STEP_PHASE = {
   press: 'Pressing a key', scroll: 'Looking through the page', read: 'Reading the page',
   read_document: 'Reading the document', download: 'Downloading a file', wait: 'Waiting for the page',
   fill_form: 'Filling in the form', upload: 'Attaching a file', media: 'Controlling the video',
+  // Desktop applications and local files
+  discover_apps: 'Discovering applications', launch_app: 'Opening the application', focus_window: 'Switching windows',
+  inspect_window: 'Inspecting the window', click_element: 'Operating the application', set_value: 'Typing',
+  type_text: 'Typing', press_key: 'Pressing a key', keyboard_shortcut: 'Using a shortcut', select_item: 'Choosing an item',
+  toggle: 'Setting an option', expand: 'Opening a menu', attach_file: 'Attaching the file',
+  select_file_in_dialog: 'Choosing the file', interact_with_dialog: 'Answering a dialog', read_text: 'Reading the window',
+  wait_for: 'Waiting for the application', verify_state: 'Checking the result', capture_screenshot: 'Capturing the window',
+  search_files: 'Searching your folders', read_file: 'Reading the file', summarize: 'Summarising',
+  open_file: 'Opening the file',
 };
 
-export function stepPhase(commandType) {
-  return STEP_PHASE[commandType] ?? 'Working on the page';
+const ENV_DEFAULT = { desktop: 'Working in the application', file: 'Working with your files' };
+
+export function stepPhase(commandType, environment) {
+  return STEP_PHASE[commandType] ?? ENV_DEFAULT[environment] ?? 'Working on the page';
+}
+
+/** Where a task runs: browser, desktop application, local files, or several (hybrid). */
+export const ROUTE_META = {
+  browser: { label: 'Browser', hint: 'Works in your Chrome' },
+  web: { label: 'Browser', hint: 'Works in your Chrome' },
+  desktop: { label: 'Desktop app', hint: 'Operates an application on this PC' },
+  file: { label: 'Files', hint: 'Works with files in folders you authorized' },
+  hybrid: { label: 'Hybrid', hint: 'Combines files, applications and the browser' },
+  query: { label: 'Answer', hint: 'Answered without acting' },
+};
+
+export function routeMeta(route) {
+  return ROUTE_META[route] ?? ROUTE_META.browser;
 }
 
 /** Headline for a task from its latest real state + steps. */
@@ -37,8 +62,8 @@ export function taskPhase(task) {
       return { label: 'Cancelled', tone: 'muted' };
     case 'running': {
       const running = [...(task.steps || [])].reverse().find((s) => s && s.status === 'running');
-      if (running) return { label: stepPhase(running.command_type), tone: 'live' };
-      if (!task.steps?.length) return { label: 'Understanding your request', tone: 'live' };
+      if (running) return { label: stepPhase(running.command_type, running.environment), tone: 'live' };
+      if (!task.steps?.length) return { label: task.route ? 'Choosing how to do it' : 'Understanding your request', tone: 'live' };
       return { label: 'Deciding the next step', tone: 'live' };
     }
     default:
@@ -60,6 +85,7 @@ const KIND_META = {
   captcha: { group: 'captcha', label: 'Human check (CAPTCHA)' },
   site_permission: { group: 'permission', label: 'Site permission request' },
   security_warning: { group: 'security', label: 'Browser security warning' },
+  element_not_found: { group: 'stuck', label: 'I can’t read this window' },
   browser_unavailable: { group: 'browser', label: 'Chrome needed' },
   profile_unavailable: { group: 'browser', label: 'Chrome profile needed' },
 };
@@ -106,12 +132,17 @@ export function applyStepEvent(steps = [], evt) {
   const i = evt.step_index;
   const prev = next[i] ?? {};
   if (evt.type === 'task_step_started') {
-    next[i] = { ...prev, index: i, command_type: evt.command_type, description: evt.description, status: 'running', started_at: evt.timestamp };
+    next[i] = {
+      ...prev, index: i, command_type: evt.command_type, description: evt.description, status: 'running',
+      started_at: evt.timestamp, environment: evt.environment ?? prev.environment, app: evt.app || prev.app,
+    };
   } else {
     next[i] = {
       ...prev, index: i, command_type: evt.command_type ?? prev.command_type,
       description: prev.description ?? evt.output_summary, status: evt.success ? 'done' : 'failed',
       output: evt.output_summary, error: evt.error, duration_ms: evt.duration_ms, verified: evt.verified,
+      environment: evt.environment ?? prev.environment, app: evt.app || prev.app,
+      ...(evt.artifact ? { artifact: evt.artifact } : {}),
     };
   }
   return next;
