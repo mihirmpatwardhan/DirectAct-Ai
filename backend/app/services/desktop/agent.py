@@ -224,10 +224,12 @@ class DesktopAgent:
                 opts = list(dict.fromkeys(action.options or []))
                 answer = await self._ask(ctx, InterventionKind.CLARIFICATION, "I need more information",
                                          action.question, options=[*opts, "Cancel"])
-                ctx.history.append(f"Asked the user: {action.question} → {answer}")
+                ctx.history.append(f"Asked the user: {action.question} → {answer}. THE USER HAS ANSWERED: act on "
+                                   "this answer now and do not ask the same question again.")
                 auth = ctx.spec.authorized_send
                 if auth and answer in opts and set(_tokens(auth.get("recipient", ""))) <= set(_tokens(answer)):
                     auth["recipient"] = answer          # the user picked the exact conversation
+                    auth["chosen_by_user"] = True
                 continue
             if kind == "fail":
                 ctx.fail_asks += 1
@@ -425,6 +427,8 @@ class DesktopAgent:
         ctx.consecutive_failures = 0
         if approved is not None:
             ctx.consequential_done.append((approved["category"], label))
+            if approved.get("details", {}).get("approved_by") == "your request":
+                ctx.spec.authorized_send["used"] = True        # one authorized send per request
             ctx.history.append(f"CONSEQUENTIAL ACTION PERFORMED (approved): {label}. Do not repeat it.")
             await self._collect_evidence(ctx, approved)
         after = None
@@ -460,6 +464,10 @@ class DesktopAgent:
         others: list[str] = []
         if decision.category == "send" and auth and not ctx.spec.stop_before_send:
             ok, why, others = authorized_send_check(snap, auth)
+            if auth.get("used"):
+                ok, why = False, "the requested message was already sent once in this task; a second send needs you"
+            if ok:
+                auth["baseline"] = await self._message_count(snap, auth.get("text", ""))
             if ok:
                 details = {"type": "message_send", "category": "send", "action": label,
                            "application": app.name if app else "", "recipient": auth.get("recipient", ""),
@@ -534,10 +542,17 @@ class DesktopAgent:
                 break
             texts = " ".join([snap.window.title, snap.all_text(), parent.all_text() if parent else ""])
             ctx.last_snap = snap
-            auth_text = (ctx.spec.authorized_send or {}).get("text") or ""
-            if approved["category"] == "send" and auth_text and message_visible(snap, auth_text):
-                ctx.evidence.append(f"send: the conversation shows the message \"{auth_text[:80]}\"")
-                return
+            auth = ctx.spec.authorized_send or {}
+            auth_text = auth.get("text") or ""
+            if approved["category"] == "send" and auth_text and "baseline" in auth:
+                now = await self._message_count(snap, auth_text)
+                if now > auth["baseline"]:
+                    ctx.evidence.append(f"send: the conversation shows the message \"{auth_text[:80]}\" "
+                                        f"({auth['baseline']} → {now} copies)")
+                    ctx.history.append("MESSAGE SENT AND CONFIRMED in the conversation. Do not type or send it "
+                                       "again: finish with done.")
+                    return
+                continue
             m = _SENT_EVIDENCE.search(texts)
             if m and approved["category"] in ("send", "publish", "submit", "share"):
                 ctx.evidence.append(f"{approved['category']}: the application shows \"{_line_with(texts, m.group(0))}\"")
@@ -545,9 +560,32 @@ class DesktopAgent:
             if approved["category"] not in ("send", "publish", "submit", "share"):
                 ctx.evidence.append(f"{approved['category']}: performed; window now \"{snap.window.title}\"")
                 return
+        if approved["category"] == "send" and (ctx.spec.authorized_send or {}).get("used"):
+            ctx.history.append("The message was SENT (Enter/Send was performed) but the conversation does not show "
+                               "it yet. Do NOT type or send it again; wait_for or read_text to check, then done.")
+            return
         ctx.history.append("No confirmation of the consequential action is visible yet; check the window "
                            "(sent items, status bar) before claiming success.")
         _ = win
+
+    async def _message_count(self, snap: UISnapshot, text: str) -> int:
+        """How many times the message text appears in the window: element names plus the text of document
+        controls (chat apps built on web views expose their conversation only as document text)."""
+        want = " ".join(_tokens(text))
+        if not want:
+            return 0
+        parts = [" ".join(_tokens(e.name)) for e in snap.elements if e.role not in _EDITABLE and e.name]
+        for e in snap.elements:
+            if e.role == "Document":
+                try:
+                    t = await self.executor.adapter.document_text(snap, e.ref)
+                except Exception:
+                    t = None
+                if t:
+                    parts.append(" ".join(_tokens(t)))
+        docs = [p for p in parts[len([1 for e in snap.elements if e.role not in _EDITABLE and e.name]):]]
+        hay = docs if docs else parts
+        return sum(p.count(want) for p in hay)
 
     # ── verification ─────────────────────────────────────────────────────────
     def _criteria_met(self, ctx: _Ctx) -> tuple[bool, list[str]]:
@@ -591,6 +629,8 @@ class DesktopAgent:
                 snap = ctx.last_snap
                 if not sent:
                     missing.append("the message has not been sent yet")
+                elif any(e.startswith("send: the conversation shows") for e in ctx.evidence):
+                    pass
                 elif snap is None or not message_visible(snap, arg):
                     missing.append("the sent message is not visible in the conversation yet")
                 else:
@@ -847,7 +887,7 @@ def authorized_send_check(snap: UISnapshot, auth: dict) -> tuple[bool, str, list
     if not who or not _names_in(snap, who):
         return False, f"the open conversation is not visibly {who or 'the requested recipient'}", []
     matches = matching_conversations(snap, who)
-    if len(matches) > 1:
+    if len(matches) > 1 and not auth.get("chosen_by_user"):
         return False, f"{len(matches)} conversations match {who}", matches
     return True, f"message box text and recipient {who} match the request", []
 

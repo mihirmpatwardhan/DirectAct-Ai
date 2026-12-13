@@ -252,6 +252,17 @@ class DesktopExecutor:
         snap, el = await self.resolve(action, state, snap)
         before = {w.handle for w in await self.adapter.list_windows()}
         detail = await self.adapter.invoke(snap, el.ref)
+        if detail == "default action" and hasattr(self.adapter, "click_element_center"):
+            # Web content inside desktop apps often reports a default action that does nothing: if the window did
+            # not change, click the element itself (at its current accessibility bounds).
+            await asyncio.sleep(0.6)
+            try:
+                after = await self.adapter.snapshot(snap.window.handle, 400)
+                unchanged = after.progress_key == snap.progress_key
+            except DesktopError:
+                unchanged = False
+            if unchanged:
+                detail = await self.adapter.click_element_center(snap, el.ref)
         new = await self._new_window_after(before, state, timeout=1.2)
         if new is not None:
             state.window = new if not new.is_dialog or new.owner_handle is None else state.window
@@ -333,16 +344,27 @@ class DesktopExecutor:
                 value = current + text
             await self.adapter.set_value(snap, el.ref, value)
             got = await self.adapter.get_value(snap, el.ref)
-            if got is not None and norm(got) != norm(value):
-                raise DesktopError(DesktopErrorKind.VERIFICATION_FAILED,
-                                   f"After typing, \"{el.display_name}\" shows \"{(got or '')[:80]}\" instead.")
-            await self._follow_new_document(state)
-            return ExecResult(f"typed into \"{el.display_name or el.role}\" (read back OK)", verified=True)
+            if got is None or norm(got) == norm(value):
+                await self._follow_new_document(state)
+                return ExecResult(f"typed into \"{el.display_name or el.role}\" (read back OK)", verified=True)
+            # Rich text boxes (web content) can ignore the Value pattern: type it with the keyboard instead and
+            # read it back the same way.
+            logger.info("Value pattern not applied to %s; typing with the keyboard", el.role)
         # Keyboard fallback: only into the verified foreground window, focus on the element first.
-        await self.adapter.focus_window(state.window.handle)
+        if not await self.adapter.focus_window(state.window.handle):
+            raise DesktopError(DesktopErrorKind.FOCUS_LOST, f"Could not bring \"{state.window.title}\" to the front; "
+                                                            "nothing was typed.")
         await self.adapter.focus_element(snap, el.ref)
         await self.adapter.send_keys(state.window.handle, ("" if append else "^a{BACKSPACE}") + _escape_keys(text))
         await self._follow_new_document(state)
+        if "value" in el.patterns and not append:
+            await asyncio.sleep(0.3)
+            got = await self.adapter.get_value(snap, el.ref)
+            if got is not None and norm(got) != norm(text):
+                raise DesktopError(DesktopErrorKind.VERIFICATION_FAILED,
+                                   f"After typing, \"{el.display_name}\" shows \"{(got or '')[:80]}\" instead.")
+            return ExecResult(f"typed into \"{el.display_name or el.role}\" with the keyboard (read back OK)",
+                              verified=got is not None)
         return ExecResult(f"typed into \"{el.display_name or el.role}\" with the keyboard", verified=None)
 
     async def _do_fill_form(self, action, state, snap, app) -> ExecResult:
@@ -369,6 +391,11 @@ class DesktopExecutor:
 
     async def _do_press_key(self, action, state, snap, app) -> ExecResult:
         await self.adapter.focus_window(state.window.handle)
+        if snap is not None and snap.focused_ref and snap.window.handle == state.window.handle:
+            try:   # the key goes to the control that had focus when the action was decided (and approved)
+                await self.adapter.focus_element(snap, snap.focused_ref)
+            except DesktopError:
+                pass
         await self.adapter.send_keys(state.window.handle, _KEYMAP[action.key])
         return ExecResult(f"pressed {action.key}")
 

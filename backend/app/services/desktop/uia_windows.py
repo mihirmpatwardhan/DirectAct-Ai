@@ -473,6 +473,57 @@ class WindowsUIAAdapter(DesktopAdapter):
                                "accessibility (no Invoke/Select/Toggle pattern).")
         return await self._worker.run(_do, timeout=20)
 
+    async def click_element_center(self, snap: UISnapshot, ref: str) -> str:
+        """A real left click at the centre of the element's CURRENT bounding rectangle (read from UI Automation
+        now, never a stored or guessed coordinate). Used when an element exposes no working accessibility action
+        (web content inside desktop apps). Refuses unless the point belongs to the task window, which must be in
+        the foreground, so the click cannot land in another application."""
+        def _do():
+            import win32api
+            import win32con
+            import win32gui
+            w = self._resolve(snap, ref)
+            r = w.element_info.rectangle
+            wl, wt, wr, wb = win32gui.GetWindowRect(snap.window.handle)
+            if not (wl <= (r.left + r.right) // 2 <= wr and wt <= (r.top + r.bottom) // 2 <= wb):
+                # scrolled out of view: ask the element's own list to bring it into view, then read it again
+                try:
+                    from pywinauto.uia_defines import get_elem_interface
+                    get_elem_interface(w.element_info.element, "ScrollItem").ScrollIntoView()
+                except Exception:
+                    raise DesktopError(DesktopErrorKind.NOT_SUPPORTED, "The element is out of view and its list "
+                                                                       "cannot scroll it into view; scroll first.")
+                time.sleep(0.5)
+                r = w.element_info.rectangle
+            if r.width() <= 2 or r.height() <= 2:
+                raise DesktopError(DesktopErrorKind.NOT_SUPPORTED, "The element has no visible area to click.")
+            x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+            top = snap.window.handle
+            if not same_app_window(win32gui.GetForegroundWindow(), top):
+                raise DesktopError(DesktopErrorKind.FOCUS_LOST, "The task window is not in the foreground.")
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            u32.WindowFromPoint.restype = wintypes.HWND
+            u32.WindowFromPoint.argtypes = [wintypes.POINT]
+            u32.GetAncestor.restype = wintypes.HWND
+            u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            hit = u32.WindowFromPoint(wintypes.POINT(x, y))
+            root = u32.GetAncestor(hit, 2) if hit else None      # GA_ROOT
+            if not hit or not same_app_window(int(root or 0), int(top)):
+                raise DesktopError(DesktopErrorKind.FOCUS_LOST, "Another window covers the element; not clicking.")
+            old = win32api.GetCursorPos()
+            win32api.SetCursorPos((x, y))
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            try:
+                win32api.SetCursorPos(old)
+            except Exception:
+                pass
+            return "clicked the element (pointer click at its accessibility bounds)"
+        await self.focus_window(snap.window.handle)
+        return await self._worker.run(_do, timeout=10)
+
     async def set_value(self, snap: UISnapshot, ref: str, text: str) -> str:
         def _do():
             w = self._resolve(snap, ref)
@@ -633,8 +684,8 @@ class WindowsUIAAdapter(DesktopAdapter):
                 if win32gui.IsIconic(handle):
                     win32gui.ShowWindow(handle, win32con.SW_RESTORE)
                 def is_fg() -> bool:
-                    fg = win32gui.GetForegroundWindow()
-                    return fg == handle or _root_owner(fg) == _root_owner(handle)
+                    # the window itself, or its own embedded web-content host (keeps keyboard focus where it is)
+                    return same_app_window(win32gui.GetForegroundWindow(), handle)
 
                 if is_fg():
                     return True
@@ -671,7 +722,7 @@ class WindowsUIAAdapter(DesktopAdapter):
             import win32gui
             from pywinauto.keyboard import send_keys
             fg = win32gui.GetForegroundWindow()
-            if fg != handle and _root_owner(fg) != _root_owner(handle):
+            if not same_app_window(fg, handle):
                 raise DesktopError(DesktopErrorKind.FOCUS_LOST,
                                    "The target window is not in the foreground; keyboard input was not sent so "
                                    "nothing is typed into another application.")
@@ -758,6 +809,29 @@ def _root_owner(hwnd: int) -> int:
         return win32gui.GetAncestor(hwnd, win32con.GA_ROOTOWNER) or hwnd
     except Exception:
         return hwnd
+
+
+def same_app_window(fg: int, target: int) -> bool:
+    """fg is the target window, belongs to it (owner chain), or is an embedded web-content host of it: a top-level
+    window of a CHILD process of the target's process lying over the target window (WebView2/CEF apps)."""
+    if not fg or not target:
+        return False
+    if fg == target or _root_owner(fg) == _root_owner(target):
+        return True
+    try:
+        import psutil
+        import win32gui
+        import win32process
+        tpid = win32process.GetWindowThreadProcessId(target)[1]
+        fpid = win32process.GetWindowThreadProcessId(fg)[1]
+        if fpid != tpid and tpid not in {p.pid for p in psutil.Process(fpid).parents()}:
+            return False
+        fl, ft, fr, fb = win32gui.GetWindowRect(fg)
+        tl, tt, tr, tb = win32gui.GetWindowRect(target)
+        cx, cy = (fl + fr) // 2, (ft + fb) // 2
+        return tl <= cx <= tr and tt <= cy <= tb
+    except Exception:
+        return False
 
 
 def _call_with_timeout(fn: Callable, seconds: float, detail: str) -> str:
