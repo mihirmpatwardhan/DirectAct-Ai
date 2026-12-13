@@ -825,7 +825,9 @@ def matching_conversations(snap: UISnapshot, recipient: str) -> list[str]:
         if e.role not in ("ListItem", "DataItem", "TreeItem", "Button", "Hyperlink", "Group") or not e.name:
             continue
         have = _tokens(e.name)
-        if want and all(w in have for w in want):
+        # a conversation or contact NAMED like the recipient (its entry starts with the name), not a group that
+        # merely mentions the person ("X is also in this group") or a status ring
+        if want and have[:len(want)] == want:
             first = " ".join(e.name.split())[:60]
             key = " ".join(_tokens(first))
             if not any(" ".join(_tokens(o)) == key for o in out):

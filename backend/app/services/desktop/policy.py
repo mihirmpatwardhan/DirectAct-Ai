@@ -209,6 +209,8 @@ def enter_sends(fe: UIElement, snap: UISnapshot) -> bool:
     the field's role and name and the controls around it, not by the application."""
     if fe.role not in ("Edit", "Document", "Group", "Custom") or not _MESSAGE_BOX.search(fe.display_name or ""):
         return False
+    if re.search(r"\b(search|find|filter|look ?up)\b", fe.display_name or "", re.I):
+        return False      # a search box ("Search or start a new chat"): Enter opens a result, it sends nothing
     names = [e.display_name for e in snap.elements if e.role in ("Edit", "ComboBox")]
     if any(re.match(r"^\s*subject\b", n or "", re.I) for n in names):
         return False      # an email draft: Enter is a new line

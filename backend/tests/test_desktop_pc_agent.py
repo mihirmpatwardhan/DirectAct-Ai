@@ -186,6 +186,8 @@ def test_enter_in_a_chat_box_is_a_send_but_not_in_an_email_body():
     mail = _chat(_el("d0", "Edit", "Subject", "x"), _el("d1", "Document", "Message body", "hi", focused=True),
                  _el("d2", "Button", "Send"))
     assert classify(enter, mail).level == Level.ALLOW
+    search = _chat(_el("s", "Edit", "Search or start a new chat", "Saurabh", focused=True), _el("d2", "Button", "Send"))
+    assert classify(enter, search).level == Level.ALLOW
 
 
 def test_send_authorized_by_the_request_only_when_everything_matches():
@@ -199,6 +201,9 @@ def test_send_authorized_by_the_request_only_when_everything_matches():
     assert not authorized_send_check(wrong_chat, auth)[0]
     two = _chat(_el("a", "ListItem", "Rahul Patil"), _el("b", "ListItem", "Rahul Sharma"),
                 _el("d1", "Edit", "Type a message", "Hey bro, where are you?"))
+    grp = _chat(_el("h", "Text", "Rahul Patil"), _el("g", "ListItem", "Trip 2K25 Rahul Patil is also in this group"),
+                _el("d1", "Edit", "Type a message", "Hey bro, where are you?"))
+    assert authorized_send_check(grp, auth)[0]                 # a group that mentions Rahul is not another Rahul
     ok, why, others = authorized_send_check(two, auth)
     assert not ok and others == ["Rahul Patil", "Rahul Sharma"]
 
