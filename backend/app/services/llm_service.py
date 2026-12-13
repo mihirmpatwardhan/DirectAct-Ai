@@ -159,11 +159,42 @@ def _extract_json(text: str) -> dict:
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end != -1 and end > start:
+            body = cleaned[start:end + 1]
             try:
-                return json.loads(cleaned[start:end + 1])
+                return json.loads(body)
             except Exception:
-                pass
+                fixed = _repair_json(body)
+                try:
+                    return json.loads(fixed)
+                except Exception:
+                    pass
     return {}
+
+
+def _repair_json(text: str) -> str:
+    """Repair the small slips seen from fast models in otherwise complete JSON (measured: about 1 answer in 6
+    from the lite model): an unquoted key, a stray list marker before a key, a trailing comma. Only the
+    structure between tokens is touched, never the content of strings."""
+    import re
+    out, i, n = [], 0, len(text)
+    while i < n:                       # copy strings verbatim, repair what is outside them
+        if text[i] == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        j = i
+        while j < n and text[j] != '"':
+            j += 1
+        seg = text[i:j]
+        seg = re.sub(r"(^|[{,\n])(\s*)[-*•]\s+(?=[A-Za-z_\"]|$)", r"\1\2", seg)        # "- key": list markers
+        seg = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', seg)       # bare keys
+        seg = re.sub(r",(\s*[}\]])", r"\1", seg)                                       # trailing commas
+        out.append(seg)
+        i = j
+    return "".join(out)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -547,10 +578,10 @@ class KeyRotationManager:
         self._providers.append((provider, cb))
         logger.info(f"KeyRotationManager: registered {provider.provider_name} key={hint}")
 
-    def get_available(self) -> Optional[tuple[LLMProvider, KeyCircuitBreaker]]:
-        """Return the first available provider+breaker pair."""
+    def get_available(self, exclude: Optional[object] = None) -> Optional[tuple[LLMProvider, KeyCircuitBreaker]]:
+        """Return the first available provider+breaker pair (other than ``exclude`` when given)."""
         for provider, cb in self._providers:
-            if cb.is_available:
+            if cb.is_available and provider is not exclude:
                 return provider, cb
         return None
 
@@ -774,7 +805,38 @@ class LLMService:
             return {"task_type": "query", "confidence": 0.5, "intent": user_input[:80],
                     "parameters": {}, "requires_approval": False}
 
-    async def complete_json(self, prompt: str, timeout: float = 180.0) -> dict:
+    async def _hedged_json(self, provider, prompt: str, timeout: float, hedge_after: float = 12.0) -> dict:
+        """One JSON completion. Typical answers take 1-3 s; when one is still running after ``hedge_after`` s
+        (measured: some calls hang until the timeout), the same request is also sent through the next available
+        key and the first usable answer wins."""
+        first = asyncio.ensure_future(asyncio.wait_for(provider.complete_json(prompt), timeout=timeout))
+        done, _ = await asyncio.wait({first}, timeout=hedge_after)
+        if done:
+            return first.result()
+        nxt = self._rotation_manager.get_available(exclude=provider)
+        if not nxt:
+            return await first
+        logger.warning("Model call slow (> %.0f s); sending it again through another key", hedge_after)
+        second = asyncio.ensure_future(asyncio.wait_for(nxt[0].complete_json(prompt), timeout=timeout))
+        pending = {first, second}
+        error = None
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                try:
+                    res = t.result()
+                except Exception as exc:
+                    error = exc
+                    continue
+                if res:
+                    for p in pending:
+                        p.cancel()
+                    return res
+        if error is not None:
+            raise error
+        return {}
+
+    async def complete_json(self, prompt: str, timeout: float = 40.0) -> dict:
         """Complete a prompt constrained to JSON with rotation across providers/keys."""
         pair = self._rotation_manager.get_available()
         if not pair:
@@ -785,10 +847,19 @@ class LLMService:
 
         provider, cb = pair
         try:
-            res = await asyncio.wait_for(provider.complete_json(prompt), timeout=timeout)
+            res = await self._hedged_json(provider, prompt, timeout)
             if res:
                 self._rotation_manager.mark_success(cb)
                 return res
+            # An answer that is not usable JSON is not a decision: ask once more instead of silently
+            # returning nothing (callers then fell back to weaker rule-based plans).
+            again = self._rotation_manager.get_available(exclude=provider) or self._rotation_manager.get_available()
+            if again:
+                res = await self._hedged_json(again[0], prompt, timeout)
+                if res:
+                    self._rotation_manager.mark_success(again[1])
+                    return res
+            return {"_error": "the AI model returned no usable answer"}
         except Exception as e:
             is_quota = _is_quota_error(e)
             self._rotation_manager.mark_failure(cb, is_quota=is_quota)

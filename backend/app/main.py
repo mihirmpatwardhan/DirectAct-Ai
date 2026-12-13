@@ -35,10 +35,15 @@ async def lifespan(app: FastAPI):
     # worker thread while the UI loads so the first chat does not look frozen.
     from app.services.llm_service import llm_service
     warmup_task = asyncio.create_task(llm_service.warm_up())
+    # Desktop mode: read the installed applications once in the background (seconds on a typical PC) so the
+    # first desktop task does not wait for it. The list is refreshed in the background when it gets old.
+    from app.services.desktop import runtime as desktop_runtime
+    apps_task = asyncio.create_task(desktop_runtime.prefetch())
     yield
     # Shutdown
-    if not warmup_task.done():
-        warmup_task.cancel()
+    for t in (warmup_task, apps_task):
+        if not t.done():
+            t.cancel()
     # Persist any in-flight memory writes (bounded wait).
     from app.services.memory_service import memory_recorder
     try:

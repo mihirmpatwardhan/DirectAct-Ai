@@ -184,6 +184,15 @@ class MediaAction(_Base):
 class DoneAction(_Base):
     action: Literal["done"]
     summary: str = Field(min_length=1, max_length=2000)
+    # exact quotes from the CURRENT page that prove the result (the system checks they are really there)
+    evidence_text: list[str] = Field(default_factory=list)
+
+    @field_validator("evidence_text", mode="before")
+    @classmethod
+    def _ev(cls, v):
+        if isinstance(v, str):
+            v = [v]
+        return [str(x)[:300] for x in (v or []) if str(x).strip()][:4]
 
 
 class FailAction(_Base):
@@ -198,7 +207,8 @@ BrowserAction = Annotated[
 ]
 _ADAPTER = TypeAdapter(BrowserAction)
 
-ACTION_SCHEMA_HELP = """Respond with ONE JSON object, one of the shapes below. Write "reason" FIRST — work out the choice there (compare the options against the task) — and only then the action and the ref that match it:
+ACTION_SCHEMA_HELP = """Respond with ONE JSON object, one of the shapes below. Write "reason" FIRST — work out the choice there (compare the options against the task) — and only then the action and the ref that match it.
+When the actions right after this one are already certain from the CURRENT page (e.g. fill_form then click the button that submits it, type in a search box then press Enter), add them as "then": [ … ] (at most 4, same shapes, refs from this page). They run in order and stop automatically if a step fails, the page changes to another address, or a step needs the user's approval; you then see the page again. Never plan past something you cannot see yet:
 {"reason":"…","action":"navigate","url":"https://…"}
 {"reason":"…","action":"click","ref":"e12","target":"the element's visible name, copied from the list"}
 {"reason":"…","action":"type","ref":"e7","text":"…","submit":false}
@@ -215,7 +225,7 @@ ACTION_SCHEMA_HELP = """Respond with ONE JSON object, one of the shapes below. W
 {"reason":"…","action":"wait","seconds":2,"for_text":"optional text to wait for"}
 {"reason":"control/check the page's main video or audio","action":"media","command":"play|pause|mute|unmute|status"}
 {"reason":"…","action":"ask_user","question":"ALL missing essentials in one question","options":["optional shortlist choice", "…"]}
-{"action":"done","summary":"what was accomplished, with evidence from the page"}
+{"action":"done","summary":"what was accomplished, with evidence from the page","evidence_text":["exact short quote(s) from the CURRENT page or text read that prove it"]}
 {"action":"fail","summary":"why the task cannot be completed"}"""
 
 
@@ -349,6 +359,29 @@ def guard_destination(url: str, intended_hosts=()) -> None:
     net = classify_url(url, intended_hosts)
     if net.level == NetLevel.BLOCK:
         raise ActionError(ActionErrorKind.BLOCKED_BY_POLICY, net.reason)
+
+
+class _FetchedDownload:
+    """A file the browser opened in the tab instead of downloading, fetched with the page's own session.
+    Offers the parts of Playwright's Download that the executor uses."""
+
+    def __init__(self, url: str, data: bytes, mime: str, disposition: str = "") -> None:
+        from urllib.parse import unquote, urlsplit
+        self.url, self._data, self.mime = url, data, mime
+        m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disposition or "", re.I)
+        name = unquote(m.group(1)) if m else unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+        if "." not in name:
+            ext = {"application/pdf": ".pdf", "text/plain": ".txt", "text/csv": ".csv", "image/png": ".png",
+                   "image/jpeg": ".jpg", "application/json": ".json"}.get(mime, "")
+            name = (name or "download") + ext
+        self.suggested_filename = name
+
+    async def save_as(self, path: str) -> None:
+        with open(path, "wb") as fh:
+            fh.write(self._data)
+
+    async def cancel(self) -> None:
+        return None
 
 
 class BrowserActionExecutor:
@@ -491,9 +524,7 @@ class BrowserActionExecutor:
         )
         loc = await self._require(page, action.ref)
         await loc.scroll_into_view_if_needed(timeout=self.timeout_ms)
-        async with page.expect_download(timeout=60000) as info:
-            await loc.click(timeout=self.timeout_ms)
-        download = await info.value
+        download = await self._click_for_download(page, loc)
         name = safe_filename(download.suggested_filename)
         if is_dangerous_filename(name):
             await download.cancel()
@@ -539,6 +570,49 @@ class BrowserActionExecutor:
             pass  # not a readable document type — kept as a file reference only
         return ActionResult(detail=f"Downloaded {art['filename']} ({len(data)} bytes)", page=page, text=text,
                             artifact=art)
+
+    async def _click_for_download(self, page: Any, loc: Any, limit_s: float = 60.0) -> Any:
+        """Click a download link and get the file. Browsers either start a download or OPEN the file in the tab
+        (PDFs, images, text): the second case is noticed as soon as the tab shows a non-HTML document and the
+        file is fetched with the same session, instead of waiting for a download event that never comes."""
+        import asyncio as _a
+        waiter = _a.ensure_future(page.wait_for_event("download", timeout=int(limit_s * 1000)))
+        start_url = page.url
+        try:
+            await loc.click(timeout=self.timeout_ms)
+        except Exception:
+            waiter.cancel()
+            raise
+        loop = _a.get_running_loop()
+        deadline = loop.time() + limit_s
+        checked = ""
+        html_since = None
+        try:
+            while True:
+                if waiter.done():
+                    return waiter.result()
+                url = page.url or ""
+                if url and url != start_url and url != checked and not url.startswith(("about:", "chrome")):
+                    checked = url
+                    try:
+                        resp = await page.context.request.get(url, timeout=self.timeout_ms)
+                        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                        if resp.ok and ctype and ctype not in ("text/html", "application/xhtml+xml"):
+                            return _FetchedDownload(url, await resp.body(), ctype,
+                                                    resp.headers.get("content-disposition", ""))
+                        html_since = loop.time()
+                    except Exception:
+                        html_since = loop.time()
+                if html_since is not None and loop.time() - html_since > 4.0:
+                    raise ActionError(ActionErrorKind.NAVIGATION_FAILED,
+                                      "The link opened a web page, not a file: nothing was downloaded. Look on this "
+                                      "page for the actual download link.")
+                if loop.time() > deadline:
+                    raise ActionError(ActionErrorKind.TIMEOUT, "No download started after clicking the link.")
+                await _a.sleep(0.15)
+        finally:
+            if not waiter.done():
+                waiter.cancel()
 
     async def _execute(self, action: Any, page: Any, tabs: list[Any]) -> ActionResult:
         t = self.timeout_ms

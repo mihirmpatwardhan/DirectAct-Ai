@@ -42,7 +42,7 @@ from app.services.desktop.agent import DesktopAgent, DesktopResult, DesktopTaskS
 from app.services.desktop.base import AppInfo, DesktopError
 from app.services.desktop.discovery import PRACTICE_MAIL_ID
 from app.services.desktop.files import (
-    DELETE, READ, SHARE, WRITE, FileAccessPolicy, FileInfo, FileSystemProvider, SearchCriteria, human_size,
+    DELETE, READ, SHARE, WRITE, FileAccessPolicy, FileInfo, FolderPermission, FileSystemProvider, SearchCriteria, human_size,
     TEXT_TYPES, drives, keywords_from, known_folder_grants, known_folders, load_policy, parse_time_hint,
 )
 from app.services.desktop.policy import is_restricted_app
@@ -627,7 +627,16 @@ class DesktopExecutionProvider:
                                       "and try again.")
         crit = SearchCriteria(keywords=list(fq.keywords), extensions=list(fq.extensions), latest=fq.latest,
                               modified_after=parse_time_hint(fq.time_hint) if fq.time_hint else None)
-        label = f"search your authorized folders for {fq.description or 'the file'}"
+        scope = self._search_scope(run, step)
+        where = "your authorized folders"
+        if scope:
+            # The user named the folder: search only there, and do not count its own name as file keywords.
+            provider = FileSystemProvider(FileAccessPolicy([FolderPermission(path=scope, read=True,
+                                                                             label=os.path.basename(scope))]))
+            folder_words = set(_tokens_of(scope))
+            crit.keywords = [k for k in crit.keywords if k.lower() not in folder_words and k.lower() != "folder"]
+            where = os.path.basename(scope)
+        label = f"search {where} for {fq.description or 'the file'}"
         await self._step(run, "started", "search_files", label)
         for _attempt in range(3):
             self._check_stop(run)
@@ -665,6 +674,52 @@ class DesktopExecutionProvider:
         await self._step(run, "completed", "search_files", label, ok=False, error="file not found")
         return await self._finish(run, "failed", f"I could not find {fq.description or 'the file'} in your "
                                   "authorized folders, so nothing else was done.")
+
+    def _search_scope(self, run: _Run, step: Step) -> str:
+        """The folder the user named for a search (\"in the X folder on my Desktop\"), if it exists and may be read."""
+        p, fq = step.params, run.plan.file
+        cands = []
+        if p.get("location") or p.get("path"):
+            cands.append((p.get("location", ""), p.get("path", "")))
+        if fq is not None and fq.folder:
+            cands.append((fq.folder, ""))
+        for loc, rel in cands:
+            base, problem = self.resolve_location(run, loc)
+            if problem or not base:
+                continue
+            folder = os.path.join(base, rel) if rel else base
+            if not os.path.isdir(folder):
+                folder = os.path.dirname(folder) if rel and os.path.isdir(os.path.dirname(folder)) else ""
+            if folder and run.policy.check(folder, READ).allowed and (rel or loc):
+                # a bare standard folder ("documents") is a scope too; the whole policy is not
+                return os.path.realpath(folder)
+        return ""
+
+    def _named_file(self, run: _Run, step: Step) -> Optional[FileInfo]:
+        """The exact file a step names (location + path), when it exists and may be read."""
+        p = step.params
+        rel = p.get("path") or ""
+        if not rel:
+            return None
+        base, problem = self.resolve_location(run, p.get("location", ""))
+        if problem:
+            return None
+        path = os.path.join(base, rel)
+        if not os.path.isfile(path):
+            # the file name alone, searched in the named folder
+            folder, name = os.path.split(path)
+            if not os.path.isdir(folder):
+                return None
+            hits = [f for f in os.listdir(folder) if f.lower() == name.lower()]
+            if len(hits) != 1:
+                return None
+            path = os.path.join(folder, hits[0])
+        if not run.policy.check(path, READ).allowed:
+            return None
+        try:
+            return FileSystemProvider(run.policy).info(path)
+        except Exception:
+            return None
 
     async def _summarize(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
         if run.file is None:
@@ -970,6 +1025,12 @@ class DesktopExecutionProvider:
 
     async def _file_operation(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
         op = step.operation
+        if run.file is None:
+            run.file = self._named_file(run, step)
+        if run.file is None and run.plan.file is not None:
+            found = await self._find_file(run, step)
+            if found is not None:
+                return found
         if run.file is None:
             return await self._finish(run, "failed", f"I need to know exactly which file you mean before I {op} "
                                       "it. Mention its name.")
@@ -1434,6 +1495,10 @@ _NOT_AN_APP = re.compile(r"\b(folder|folders|file|files|document|documents|repor
 def _generic_app_words(words: str) -> bool:
     w = (words or "").strip()
     return not w or bool(_GENERIC_APP.match(w)) or bool(_NOT_AN_APP.search(w))
+
+
+def _tokens_of(path: str) -> list[str]:
+    return [w for w in re.split(r"[^\w]+", os.path.basename(path).lower()) if w]
 
 
 def app_words(text: str) -> str:

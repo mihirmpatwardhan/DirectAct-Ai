@@ -250,7 +250,7 @@ class DesktopExecutor:
 
     async def _do_click_element(self, action, state, snap, app) -> ExecResult:
         snap, el = await self.resolve(action, state, snap)
-        before = {w.handle for w in await self.adapter.list_windows()}
+        before = await self._handles()
         detail = await self.adapter.invoke(snap, el.ref)
         if detail == "default action" and hasattr(self.adapter, "click_element_center"):
             # Web content inside desktop apps often reports a default action that does nothing: if the window did
@@ -263,7 +263,7 @@ class DesktopExecutor:
                 unchanged = False
             if unchanged:
                 detail = await self.adapter.click_element_center(snap, el.ref)
-        new = await self._new_window_after(before, state, timeout=1.2)
+        new = await self._new_window_after(before, state, timeout=self.open_wait(el))
         if new is not None:
             state.window = new if not new.is_dialog or new.owner_handle is None else state.window
             return ExecResult(f"{detail}; a new window opened: {new.label()}", window=new)
@@ -825,15 +825,57 @@ class DesktopExecutor:
         raise DesktopError(DesktopErrorKind.APP_LAUNCH_FAILED, f"{app.name} was started but no window appeared "
                                                                "within 30 seconds.")
 
+    async def _handles(self) -> set:
+        """Current window handles: natively when the adapter can (milliseconds), else from the full listing."""
+        fast = getattr(self.adapter, "window_handles", None)
+        if fast is not None:
+            try:
+                return {"fast", *(await fast())}
+            except Exception:
+                pass
+        return {w.handle for w in await self.adapter.list_windows()}
+
     async def _new_window_after(self, before: set, state: DesktopRunState, timeout: float) -> Optional[WindowInfo]:
+        """A window of the task's process that appeared after an action. Polls the cheap native handle list and
+        reads the full window details only once something new has appeared (no fixed wait for actions that do
+        not open windows beyond the short grace period)."""
         pid = state.window.process_id if state.window else None
         deadline = time.monotonic() + timeout
+        fast = "fast" in before
         while time.monotonic() < deadline:
-            await asyncio.sleep(0.3)
-            for w in await self.adapter.list_windows():
-                if w.handle not in before and w.title and (pid is None or w.process_id == pid):
-                    return w
+            await asyncio.sleep(0.08 if fast else 0.3)
+            if fast:
+                try:
+                    now = await self.adapter.window_handles()
+                except Exception:
+                    fast = False
+                    continue
+                if not (now - before):
+                    continue
+            # something new (or no fast listing): identify it, giving its title a moment to appear
+            for _ in range(4):
+                for w in await self.adapter.list_windows():
+                    if w.handle not in before and w.title and (pid is None or w.process_id == pid):
+                        return w
+                if not fast:
+                    break
+                await asyncio.sleep(0.15)
+            if fast:
+                before = before | now
         return None
+
+    @staticmethod
+    def open_wait(el: Optional[UIElement]) -> float:
+        """How long to watch for a window an activated control may open. Controls that by UI convention open
+        windows (an ellipsis, menus, split buttons, Open/Save/Browse/Settings…) get longer than plain buttons."""
+        if el is None:
+            return 1.2
+        name = (el.display_name or el.name or "").strip().lower()
+        if el.role in ("MenuItem", "SplitButton", "Hyperlink") or name.endswith(("...", "…")) or re.search(
+                r"\b(open|save|browse|settings|options|preferences|properties|attach|insert|print|new|add|"
+                r"edit|sign in|log ?in|more|details|help|about|export|import|share)\b", name):
+            return 1.2
+        return 0.45
 
 
 # ── pure helpers (unit-tested) ────────────────────────────────────────────────

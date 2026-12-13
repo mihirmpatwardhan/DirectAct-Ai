@@ -34,7 +34,7 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
 from app.services.browser.progress import ProgressMonitor
-from app.services.desktop.actions import action_label, parse_action
+from app.services.desktop.actions import action_label, parse_action, split_follow_ups
 from app.services.desktop.base import AppInfo, DesktopError, DesktopErrorKind, UISnapshot, norm
 from app.services.desktop.executor import ExecResult, DesktopExecutor, DesktopRunState, find_field
 from app.services.desktop.files import FileAccessPolicy
@@ -112,6 +112,15 @@ class _Ctx:
     last_success: str = ""
     denied: list[str] = field(default_factory=list)
     last_snap: Optional[UISnapshot] = None
+    # A short plan from one model answer: the follow-up actions, the window state they were planned against,
+    # and whether the previous action succeeded. They run without a model call while nothing unexpected happens.
+    queue: list = field(default_factory=list)
+    queue_snap: Optional[UISnapshot] = None
+    last_ok: bool = True
+    next_surface: Optional[tuple] = None      # the window as read right after the last action (reused once)
+    model_calls: int = 0
+    planned_steps_run: int = 0
+    background: set = field(default_factory=set)
 
 
 class DesktopAgent:
@@ -193,7 +202,12 @@ class DesktopAgent:
                                                     f"step: {ctx.last_success or 'none'}.", "failed")
             self.executor._check_cancel(ctx.state)
             try:
-                snap, parent = await self.executor.surface(ctx.state)
+                if ctx.next_surface is not None:
+                    # read right after the previous action: no second identical read of the window
+                    snap, parent = ctx.next_surface
+                    ctx.next_surface = None
+                else:
+                    snap, parent = await self.executor.surface(ctx.state)
             except DesktopError as exc:
                 if exc.kind == DesktopErrorKind.WINDOW_NOT_FOUND:
                     return await self._window_gone(ctx)
@@ -215,8 +229,12 @@ class DesktopAgent:
                                          "Done, or Cancel.", options=["Done", "Cancel"])
                 ctx.history.append(f"User handled the inaccessible window: {answer}")
                 continue
-            self._status(ctx, "deciding", None, snap)
-            action = await self._decide(ctx, snap, parent)
+            action, decided_on = self._next_planned(ctx, snap), snap
+            if action is not None:
+                decided_on = ctx.queue_snap or snap
+            else:
+                self._status(ctx, "deciding", None, snap)
+                action = await self._decide(ctx, snap, parent)
             if action is None:
                 continue
             kind = action.action
@@ -241,11 +259,51 @@ class DesktopAgent:
                 ctx.history.append(f"I reported a problem ({action.summary}); user guidance: {answer}")
                 continue
             if kind == "done":
-                verified = await self._verify_done(ctx, action.summary, snap, parent)
+                verified = await self._verify_done(ctx, action.summary, snap, parent,
+                                                   evidence_text=getattr(action, "evidence_text", None))
                 if verified is not None:
                     return verified
                 continue
-            await self._perform(ctx, action, snap)
+            await self._perform(ctx, action, decided_on)
+
+    def _next_planned(self, ctx: _Ctx, snap: UISnapshot):
+        """The next follow-up action of the model's short plan, if it is still safe to run without asking the
+        model again: the previous step succeeded, the same window is in front, no dialog appeared or closed, and
+        the action is one the policy allows without approval. Otherwise the plan is dropped and the model
+        decides from the window as it is now."""
+        if not ctx.queue:
+            return None
+        base = ctx.queue_snap
+        why = ""
+        if not ctx.last_ok:
+            why = "the previous step did not work"
+        elif base is None or snap.window.handle != base.window.handle:
+            why = "another window is in front now"
+        elif len(snap.dialogs) != len(base.dialogs):
+            why = "a dialog opened or closed"
+        action = None
+        if not why:
+            try:
+                action = parse_action(ctx.queue[0])
+            except ValueError:
+                why = "a planned step was not a valid action"
+        if action is not None and action.action in ("ask_user", "fail"):
+            why = "the plan asked to stop"
+        if action is not None and action.action != "done":
+            try:
+                lvl = classify(action, base, ctx.files).level
+            except Exception:
+                lvl = Level.CONFIRM
+            if lvl != Level.ALLOW:
+                why = "the next planned step needs a decision on the current window"
+        if why:
+            ctx.history.append(f"(The rest of the planned steps was dropped: {why}. Decide again from the window "
+                               "as it is now.)")
+            ctx.queue = []
+            return None
+        ctx.queue.pop(0)
+        ctx.planned_steps_run += 1
+        return action
 
     async def _window_gone(self, ctx: _Ctx) -> DesktopResult:
         """The task window closed (app exited or the user closed it). Done only if evidence was captured."""
@@ -261,6 +319,7 @@ class DesktopAgent:
                                                                "actions (set an API key in backend/.env).")
         prompt = self._prompt(ctx, snap, parent)
         try:
+            ctx.model_calls += 1
             raw = await self.llm.complete_json(prompt)
             if isinstance(raw, dict) and raw.get("_error"):
                 raise RuntimeError(raw["_error"])
@@ -273,8 +332,13 @@ class DesktopAgent:
             ctx.step -= 1
             return None
         try:
-            return parse_action(raw)
+            first, rest = split_follow_ups(raw)
+            action = parse_action(first)
+            ctx.queue = rest if action.action not in ("done", "fail", "ask_user") else []
+            ctx.queue_snap = snap
+            return action
         except ValueError as exc:
+            ctx.queue = []
             ctx.invalid_outputs += 1
             ctx.history.append(f"INVALID ACTION from the model ({str(exc)[:200]}); answer with exactly one valid "
                                "action object.")
@@ -301,8 +365,13 @@ class DesktopAgent:
                   "from what is in it: first open a new tab, window or document for this task (the application's own "
                   "New tab / New window / New command).\n" if ctx.state.reused_window and not doc else "")
         return (
-            "You operate a desktop application for the user through Windows accessibility. Choose exactly ONE "
-            "next action and answer ONLY with a JSON object.\n\n"
+            "You operate a desktop application for the user through Windows accessibility. Choose the next action "
+            "and answer ONLY with a JSON object. When the steps right after it are already certain from the CURRENT "
+            "window (pressing several keys/buttons in a row, filling fields and then clicking the button that uses "
+            "them, typing then saving), add them in order as \"then\": [ … ] (at most 5 actions, same shapes). "
+            "They run one after another and stop automatically if a step fails, another window or dialog appears, "
+            "or a step needs the user's approval; you then see the window again. Do not add steps that depend on "
+            "something you cannot see yet.\n\n"
             f"GOAL: {spec.goal}\n"
             f"APPLICATION: {spec.app.name if spec.app else '?'}\n"
             f"PREPARED CONTENT (use exactly this text):\n{prepared}\n"
@@ -323,8 +392,10 @@ class DesktopAgent:
             '{"action":"press_key","key":"enter"} | {"action":"keyboard_shortcut","keys":"ctrl+n"} | {"action":"scroll","direction":"down"}\n'
             '{"action":"focus_window","title":"…"} | {"action":"wait_for","text":"…","seconds":8} | {"action":"read_text"}\n'
             '{"action":"verify_state","expect_text":["…"]} | {"action":"ask_user","question":"…","options":["…"]}\n'
-            '{"action":"done","summary":"what was achieved, with the evidence on screen"} | {"action":"fail","summary":"why"}\n'
-            "Every action may include \"reason\".\n\n"
+            '{"action":"done","summary":"what was achieved","evidence_text":["exact text visible in the CURRENT window that proves it"]} | {"action":"fail","summary":"why"}\n'
+            "Every action may include \"reason\". Example of a short plan: "
+            '{"action":"click_element","target":{"name":"Two"},"then":[{"action":"click_element","target":{"name":"Plus"}},'
+            '{"action":"click_element","target":{"name":"Three"}},{"action":"click_element","target":{"name":"Equals"}}]}\n\n'
             "RULES:\n"
             "- Use refs from the CURRENT window below, or a target by the control's visible name. Never coordinates.\n"
             "- Prefer fill_form for several fields and attach_file for attachments (never type a path into a body).\n"
@@ -360,6 +431,7 @@ class DesktopAgent:
             # Clearing content in the new document this task created deletes nothing of the user's.
             decision = type(decision)(Level.ALLOW, "editing the task's own new document")
         sem = f"{action.action}|{label}"
+        ctx.last_ok = False
         if ctx.monitor.is_blocked(sem):
             ctx.history.append(f"NOT REPEATED (loop guard): {label}. Choose a different approach.")
             ctx.consecutive_failures += 1
@@ -425,7 +497,9 @@ class DesktopAgent:
                 await self._check_loop(ctx)
             return
         ctx.consecutive_failures = 0
+        ctx.last_ok = approved is None          # after a consequential step the model looks again
         if approved is not None:
+            ctx.queue = []
             ctx.consequential_done.append((approved["category"], label))
             if approved.get("details", {}).get("approved_by") == "your request":
                 ctx.spec.authorized_send["used"] = True        # one authorized send per request
@@ -433,7 +507,8 @@ class DesktopAgent:
             await self._collect_evidence(ctx, approved)
         after = None
         try:
-            after, _ = await self.executor.surface(ctx.state)
+            after, after_parent = await self.executor.surface(ctx.state)
+            ctx.next_surface = (after, after_parent)
         except DesktopError:
             pass
         changed = after is None or after.fingerprint != before_fp
@@ -453,7 +528,10 @@ class DesktopAgent:
         if after is not None:
             ctx.monitor.record(sem, label, snap.progress_key, after.progress_key, True)
         if res.screenshot or self.stream_screenshots:
-            await self._screenshot(ctx, res.screenshot)
+            # the live view is updated in the background: the next step does not wait for the image
+            t = asyncio.create_task(self._screenshot(ctx, res.screenshot))
+            ctx.background.add(t)
+            t.add_done_callback(ctx.background.discard)
         await self._check_loop(ctx)
 
     async def _approve(self, ctx: _Ctx, action, snap: UISnapshot, label: str, decision) -> Optional[dict]:
@@ -644,7 +722,7 @@ class DesktopAgent:
         return not missing, missing
 
     async def _verify_done(self, ctx: _Ctx, summary: str, snap: UISnapshot,
-                           parent: Optional[UISnapshot]) -> Optional[DesktopResult]:
+                           parent: Optional[UISnapshot], evidence_text: Optional[list] = None) -> Optional[DesktopResult]:
         ctx.last_snap = snap
         ok, missing = self._criteria_met(ctx)
         # A send the user denied: the task ends honestly as "draft kept, not sent".
@@ -661,7 +739,13 @@ class DesktopAgent:
                 return self._result(ctx, False, "I could not verify the result: " + "; ".join(missing) + ".",
                                     "completed_unverified")
             return None
-        if getattr(self.llm, "is_configured", False) and not ctx.spec.success_criteria:
+        shown = shows_texts(snap, evidence_text or []) if ctx.last_success else []
+        if shown and not ctx.spec.success_criteria:
+            # The result the planner pointed at is really in the window now (checked here, not trusted):
+            # no extra model call is needed to confirm it.
+            ctx.evidence.append("on screen: " + "; ".join(f"\"{t[:80]}\"" for t in shown))
+        elif getattr(self.llm, "is_configured", False) and not ctx.spec.success_criteria:
+            ctx.model_calls += 1
             verdict = await self._llm_verify(ctx, summary, snap, parent)
             if verdict is not None and verdict.get("complete") is False:
                 ctx.done_rejections += 1
@@ -822,6 +906,22 @@ def _review(snap: UISnapshot, ctx: _Ctx) -> dict:
 
 
 _EDITABLE = ("Edit", "Document", "ComboBox")
+
+
+def shows_texts(snap: UISnapshot, texts: list) -> list[str]:
+    """The given texts if EVERY one of them is shown in the window (control names, values or text), else [].
+    Texts that are only in an editable box the agent typed into do not count as a result."""
+    want = [t for t in (texts or []) if len(_tokens(t)) >= 1 and len(str(t).strip()) >= 2]
+    if not want:
+        return []
+    shown = []
+    for e in snap.elements:
+        if e.name:
+            shown.append(" ".join(_tokens(e.name)))
+        if e.value and e.role not in _EDITABLE:
+            shown.append(" ".join(_tokens(e.value)))
+    hay = " | ".join(shown)
+    return want if all(" ".join(_tokens(t)) in hay for t in want) else []
 
 
 def _tokens(text: str) -> list[str]:

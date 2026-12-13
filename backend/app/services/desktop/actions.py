@@ -246,6 +246,15 @@ class AskUser(_Base):
 class Done(_Base):
     action: Literal["done"]
     summary: str = Field(min_length=1, max_length=4000)
+    # exact texts visible in the CURRENT window that prove the result (checked by the system, not trusted)
+    evidence_text: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("evidence_text", mode="before")
+    @classmethod
+    def _ev(cls, v):
+        if isinstance(v, str):
+            v = [v]
+        return [str(x)[:200] for x in (v or []) if str(x).strip()][:4]
 
 
 class Fail(_Base):
@@ -271,6 +280,23 @@ _ALIASES = {"click": "click_element", "type": "type_text", "open_app": "launch_a
             "press": "press_key", "shortcut": "keyboard_shortcut", "select": "select_item", "attach": "attach_file",
             "read": "read_text", "wait": "wait_for", "verify": "verify_state", "inspect": "inspect_window",
             "screenshot": "capture_screenshot", "ask": "ask_user", "finish": "done", "complete": "done"}
+
+
+MAX_FOLLOW_UPS = 5
+
+
+def split_follow_ups(raw) -> tuple[dict, list[dict]]:
+    """A model answer may carry a short plan: the first action plus "then": [up to 5 more]. Returns the first
+    action's JSON and the follow-ups (each still validated and policy-checked when its turn comes)."""
+    if not isinstance(raw, dict):
+        return raw, []
+    data = raw.get("next_action") if isinstance(raw.get("next_action"), dict) else raw
+    then = data.get("then") if isinstance(data, dict) else None
+    if then is None and isinstance(raw.get("then"), list):
+        then = raw.get("then")
+    rest = [t for t in (then or []) if isinstance(t, dict)][:MAX_FOLLOW_UPS] if isinstance(then, list) else []
+    first = {k: v for k, v in data.items() if k != "then"} if isinstance(data, dict) else data
+    return first, rest
 
 
 def parse_action(raw) -> DesktopAction:

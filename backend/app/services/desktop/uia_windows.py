@@ -87,7 +87,7 @@ def _co_initialize_mta() -> None:
 
 class WindowsUIAAdapter(DesktopAdapter):
     platform = "windows"
-    MAX_SNAPSHOTS = 8
+    MAX_SNAPSHOTS = 24     # a short multi-step plan refers to the window as it was when it was planned
 
     def __init__(self) -> None:
         self._worker = _ComWorker()
@@ -187,6 +187,21 @@ class WindowsUIAAdapter(DesktopAdapter):
 
     async def list_windows(self, include_owned: bool = True) -> list[WindowInfo]:
         return await self._worker.run(self._list_windows_sync, include_owned, timeout=30)
+
+    async def window_handles(self) -> set[int]:
+        """Handles of the visible top-level windows (owned dialogs included), read natively in a few
+        milliseconds: used to notice that an action opened a window without a full accessibility listing."""
+        def _do() -> set[int]:
+            import win32gui
+            out: set[int] = set()
+
+            def cb(h, _):
+                if win32gui.IsWindowVisible(h):
+                    out.add(int(h))
+                return True
+            win32gui.EnumWindows(cb, None)
+            return out
+        return await asyncio.to_thread(_do)
 
     async def foreground_window(self) -> Optional[WindowInfo]:
         def _fg():
@@ -780,7 +795,8 @@ class WindowsUIAAdapter(DesktopAdapter):
             except Exception as exc:
                 logger.debug("Window capture failed: %s", exc)
                 return None
-        return await self._worker.run(_do, timeout=15)
+        # Pixel capture needs no UI Automation: keep it off the UIA worker so it never delays the next read.
+        return await asyncio.wait_for(asyncio.to_thread(_do), 15)
 
 
 def _foreground_via_attach(handle: int) -> None:

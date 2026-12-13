@@ -94,6 +94,7 @@ class CapabilityRegistry:
         self._mailto: Optional[dict] = None
         self._installed_at = 0.0
         self._lock = asyncio.Lock()
+        self._refreshing: Optional[asyncio.Task] = None
         self.include_practice_apps = True
 
     def set_adapter(self, adapter) -> None:
@@ -102,18 +103,14 @@ class CapabilityRegistry:
     # ── discovery ────────────────────────────────────────────────────────────
     async def discover(self, refresh: bool = False) -> DiscoveryResult:
         result = DiscoveryResult(discovered_at=time.time())
+        stale = self._installed is not None and time.time() - self._installed_at > self.INSTALLED_TTL_S
+        if stale and not refresh:
+            # Serve the known list now and refresh it in the background (installed apps rarely change).
+            if self._refreshing is None or self._refreshing.done():
+                self._refreshing = asyncio.create_task(self._scan(DiscoveryResult()))
         async with self._lock:
-            if refresh or self._installed is None or time.time() - self._installed_at > self.INSTALLED_TTL_S:
-                try:
-                    self._assoc, self._mailto = await asyncio.to_thread(_associations)
-                except Exception as exc:
-                    result.errors.append(f"file associations: {exc}")
-                try:
-                    self._installed = await asyncio.to_thread(_installed_apps)
-                except Exception as exc:
-                    result.errors.append(f"installed apps: {exc}")
-                    self._installed = self._installed or []
-                self._installed_at = time.time()
+            if refresh or self._installed is None:
+                await self._scan_locked(result)
         apps = [AppInfo(**{**a.__dict__, "capabilities": list(a.capabilities), "window_titles": [],
                            "process_ids": []}) for a in (self._installed or [])]
         if self.include_practice_apps and os.path.isfile(PRACTICE_MAIL_SCRIPT) and sys.platform == "win32":
@@ -129,6 +126,22 @@ class CapabilityRegistry:
         _mark_running(apps, result.windows)
         result.apps = apps
         return result
+
+    async def _scan(self, result: DiscoveryResult) -> None:
+        async with self._lock:
+            await self._scan_locked(result)
+
+    async def _scan_locked(self, result: DiscoveryResult) -> None:
+        try:
+            self._assoc, self._mailto = await asyncio.to_thread(_associations)
+        except Exception as exc:
+            result.errors.append(f"file associations: {exc}")
+        try:
+            self._installed = await asyncio.to_thread(_installed_apps)
+        except Exception as exc:
+            result.errors.append(f"installed apps: {exc}")
+            self._installed = self._installed or []
+        self._installed_at = time.time()
 
     async def find(self, *, capability: Optional[str] = None, name_hint: str = "",
                    include_practice: bool = True) -> list[AppInfo]:

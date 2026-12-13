@@ -11,11 +11,14 @@ every running desktop task of that user is cancelled and further actions are ref
 """
 from __future__ import annotations
 
+import logging
 import sys
 import time
 from typing import Optional
 
 from app.services.desktop.base import DesktopAdapter, UnsupportedPlatformAdapter
+
+logger = logging.getLogger(__name__)
 
 _adapter: Optional[DesktopAdapter] = None
 _registry = None
@@ -56,6 +59,16 @@ def registry():
         _registry = capability_registry
         _registry.set_adapter(adapter())
     return _registry
+
+
+async def prefetch() -> None:
+    """Warm the installed-application list (never raises; desktop mode works without it)."""
+    try:
+        ok, _ = await desktop_available()
+        if ok:
+            await registry().discover()
+    except Exception as exc:  # pragma: no cover - best effort
+        logger.info("Desktop app prefetch skipped: %s", exc)
 
 
 def set_registry(r) -> None:

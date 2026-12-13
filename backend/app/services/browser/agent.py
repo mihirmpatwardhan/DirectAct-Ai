@@ -16,6 +16,7 @@ The browser is never closed by the agent.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from urllib.parse import urlparse, urlsplit
@@ -266,9 +267,14 @@ class BrowserAgent:
                                            history_tail=ctx.history[-5:], objective=instruction,
                                            completed_actions=ctx.completed[-30:],
                                            extracted=[e[:500] for e in ctx.extracted[-10:]])
-            self._status(ctx, snapshot, phase="deciding")
-            await self._screenshot(ctx, f"Step {ctx.step}: {snapshot.title or snapshot.url}")
-            action = await self._decide(ctx, snapshot)
+            action = self._next_planned(ctx, snapshot)
+            if action is None:
+                self._status(ctx, snapshot, phase="deciding")
+                # the live view is captured while the model thinks, not before it
+                shot = asyncio.create_task(self._screenshot(ctx, f"Step {ctx.step}: {snapshot.title or snapshot.url}"))
+                ctx.background.add(shot)
+                shot.add_done_callback(ctx.background.discard)
+                action = await self._decide(ctx, snapshot)
             if action is None:
                 snapshot = None
                 continue
@@ -317,7 +323,8 @@ class BrowserAgent:
                 ctx.history.append(f"I reported a problem ({action.summary}); user guidance: {answer}")
                 continue
             if kind == "done":
-                verified = await self._verify_done(ctx, snapshot, action.summary)
+                verified = await self._verify_done(ctx, snapshot, action.summary,
+                                                   evidence_text=getattr(action, "evidence_text", None))
                 if verified is not None:
                     self._record(ctx, "verified", verified[:1000], snapshot.url,
                                  {"by": ctx.verified_by, "state": ctx.state})
@@ -331,6 +338,39 @@ class BrowserAgent:
                 snapshot = None
                 continue
             snapshot = await self._perform(ctx, action, snapshot)
+            ctx.last_ok = snapshot is not None
+
+    def _next_planned(self, ctx: "_RunContext", snap: PageSnapshot):
+        """The next follow-up of the model's short plan, re-bound to the elements of the page as it is now, or
+        None (the plan is dropped and the model decides again) when anything is not as planned."""
+        if not ctx.queue:
+            return None
+        base = ctx.queue_snap
+        raw = dict(ctx.queue[0])
+        why = ""
+        if not ctx.last_ok:
+            why = "the previous step did not work"
+        elif base is None or not _same_page(base.url, snap.url):
+            why = "the page changed to another address"
+        else:
+            raw, why = _rebind_refs(raw, base, snap)
+        action = None
+        if not why:
+            try:
+                action = parse_action(raw)
+            except Exception:
+                why = "a planned step was not a valid action"
+        if action is not None and action.action in ("ask_user", "fail"):
+            why = "the plan asked to stop"
+        if why:
+            ctx.history.append(f"(The rest of your planned steps was dropped: {why}. Decide again from the page "
+                               "as it is now.)")
+            ctx.queue = []
+            return None
+        ctx.queue.pop(0)
+        ctx.queue_snap = snap
+        ctx.planned_steps_run += 1
+        return action
 
     # ── steps ────────────────────────────────────────────────────────────────
     async def _understand(self, ctx: "_RunContext", start_url: Optional[str], resuming: bool) -> None:
@@ -457,6 +497,7 @@ class BrowserAgent:
 
     async def _decide(self, ctx: "_RunContext", snap: PageSnapshot):
         prompt = self._planner_prompt(ctx, snap)
+        ctx.model_calls += 1
         try:
             raw = await self.llm.complete_json(prompt)
         except TaskTerminated:
@@ -484,10 +525,14 @@ class BrowserAgent:
                 raise ValueError("the model returned no JSON object")
             if "_error" in raw:
                 raise ValueError(raw["_error"])
+            then = raw.pop("then", None)
             action = parse_action(raw)
             if getattr(action, "ref", None) and snap.element(action.ref) is None:
                 raise ValueError(f"ref {action.ref} does not exist on the current page")
             ctx.invalid_outputs = 0
+            ctx.queue = ([t for t in then if isinstance(t, dict)][:4] if isinstance(then, list) and
+                         action.action not in ("done", "fail", "ask_user") else [])
+            ctx.queue_snap = snap
             return action
         except (ValidationError, ValueError) as exc:
             ctx.invalid_outputs += 1
@@ -798,7 +843,17 @@ class BrowserAgent:
         except Exception:
             pass
 
-    async def _verify_done(self, ctx: "_RunContext", snap: PageSnapshot, summary: str) -> Optional[str]:
+    async def _verify_done(self, ctx: "_RunContext", snap: PageSnapshot, summary: str,
+                           evidence_text: Optional[list] = None) -> Optional[str]:
+        quotes = _quotes_present(evidence_text or [], [snap.text or "", snap.title or ""] + list(ctx.extracted[-6:]))
+        if quotes and (ctx.brief.deliverable or "").lower() == "information" and not ctx.consequential_done:
+            # An answer the user asked for, backed by quotes that are really on the page or in text read from
+            # it (checked here, not trusted): verified without another model call.
+            ctx.verified_by = "page"
+            ctx.state = "result_verified"
+            return self._final_summary(ctx, summary, "Verified: the page shows " +
+                                       "; ".join(f"\"{q[:120]}\"" for q in quotes))
+        ctx.model_calls += 1
         prompt = (
             "You verify whether a browser task is really complete. Be strict: require evidence on the CURRENT page "
             "or in the step history. Opening a website, finding a form or filling fields is NOT completion when the "
@@ -1212,6 +1267,14 @@ class _RunContext:
     budget_asks: int = 0
     fail_asks: int = 0
     model_failures: int = 0
+    # A short plan from one model answer ("then"): follow-up actions planned on queue_snap, run without another
+    # model call while each step succeeds and the tab stays on the same page.
+    queue: list = field(default_factory=list)
+    queue_snap: Optional[Any] = None
+    last_ok: bool = True
+    model_calls: int = 0
+    planned_steps_run: int = 0
+    background: set = field(default_factory=set)
 
 
 class _GiveUp(Exception):
@@ -1252,6 +1315,52 @@ _FACT_QUESTION_RE = re.compile(
     r"\b(your|passenger|traveller|traveler|recipient|guest|attendee|mobile|phone|number|name|e-?mail|address|"
     r"date|age|gender|otp|seat|how many|which (one|of|movie|show|bus|theatre|theater|option|time|date)|prefer|"
     r"preference|budget|city|time|pickup|drop|boarding|details?)\b", re.I)
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(re.findall(r"[\w$€£₹%.,:/-]+", (text or "").lower())).replace(" ,", ",")
+
+
+def _quotes_present(quotes: list, sources: list) -> list:
+    """Every quote (normalised for spacing/case) is in one of the sources → the quotes; otherwise []."""
+    want = [q for q in quotes if len(str(q).strip()) >= 3]
+    if not want:
+        return []
+    hay = " || ".join(_norm_text(s) for s in sources if s)
+    return want if all(_norm_text(q) and _norm_text(q) in hay for q in want) else []
+
+
+def _identity(el) -> tuple:
+    a = el.attrs or {}
+    return (el.tag, el.role, (el.name or "").strip().lower(), a.get("field"), a.get("type"), a.get("href"))
+
+
+def _rebind_refs(raw: dict, old: PageSnapshot, new: PageSnapshot) -> tuple[dict, str]:
+    """Element refs are numbered per page reading. Map a planned action's refs from the page it was planned on
+    to the same elements (same tag, role, name, field) in the current reading; refuse when not unique."""
+    def one(ref):
+        el = old.element(ref) if ref else None
+        if el is None:
+            return None
+        same = [e for e in new.elements if _identity(e) == _identity(el)]
+        return same[0].ref if len(same) == 1 else None
+    out = dict(raw)
+    if out.get("ref"):
+        r = one(out["ref"])
+        if r is None:
+            return raw, "a planned element is no longer uniquely on the page"
+        out["ref"] = r
+    if isinstance(out.get("fields"), list):
+        fields = []
+        for f in out["fields"]:
+            if isinstance(f, dict) and f.get("ref"):
+                r = one(f["ref"])
+                if r is None:
+                    return raw, "a planned form field is no longer uniquely on the page"
+                f = {**f, "ref": r}
+            fields.append(f)
+        out["fields"] = fields
+    return out, ""
 
 
 def _blocked_by_site(snap: PageSnapshot) -> bool:

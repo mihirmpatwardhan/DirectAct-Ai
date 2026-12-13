@@ -1,0 +1,1806 @@
+{
+ "label": "after",
+ "when": "2026-12-13T15:12:10.202235+00:00",
+ "wall_s": 197.1,
+ "model": "",
+ "summary": {
+  "by_task": {
+   "B_SEARCH": {
+    "env": "browser",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 3.0,
+    "min_s": 2.58,
+    "max_s": 3.43,
+    "profile_avg": {
+     "browser_action": {
+      "calls": 1.0,
+      "total_s": 0.11
+     },
+     "browser_inspect": {
+      "calls": 2.0,
+      "total_s": 0.31
+     },
+     "model": {
+      "calls": 2.0,
+      "total_s": 2.57
+     },
+     "screenshot": {
+      "calls": 1.0,
+      "total_s": 0.22
+     }
+    }
+   },
+   "B_FORM": {
+    "env": "browser",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 12.86,
+    "min_s": 7.46,
+    "max_s": 18.26,
+    "profile_avg": {
+     "browser_action": {
+      "calls": 3.0,
+      "total_s": 2.79
+     },
+     "browser_inspect": {
+      "calls": 4.0,
+      "total_s": 0.24
+     },
+     "model": {
+      "calls": 4.0,
+      "total_s": 9.76
+     },
+     "screenshot": {
+      "calls": 2.0,
+      "total_s": 0.17
+     }
+    }
+   },
+   "B_DOWNLOAD": {
+    "env": "browser",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 3.94,
+    "min_s": 3.2,
+    "max_s": 4.67,
+    "profile_avg": {
+     "browser_action": {
+      "calls": 2.0,
+      "total_s": 0.95
+     },
+     "browser_inspect": {
+      "calls": 3.0,
+      "total_s": 0.13
+     },
+     "model": {
+      "calls": 3.0,
+      "total_s": 2.85
+     },
+     "screenshot": {
+      "calls": 2.0,
+      "total_s": 0.28
+     }
+    }
+   },
+   "B_WEB": {
+    "env": "browser",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 32.12,
+    "min_s": 9.44,
+    "max_s": 54.8,
+    "profile_avg": {
+     "browser_action": {
+      "calls": 2.5,
+      "total_s": 27.55
+     },
+     "browser_inspect": {
+      "calls": 3.5,
+      "total_s": 0.97
+     },
+     "model": {
+      "calls": 3.5,
+      "total_s": 3.54
+     },
+     "screenshot": {
+      "calls": 2.0,
+      "total_s": 0.71
+     }
+    }
+   },
+   "D_FOLDER": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 7.23,
+    "min_s": 1.21,
+    "max_s": 13.26,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.15
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.12
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 7.02
+     }
+    }
+   },
+   "D_FILE": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 7.68,
+    "min_s": 1.74,
+    "max_s": 13.62,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.24
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.14
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 7.37
+     }
+    }
+   },
+   "D_RENAME": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 1.4,
+    "min_s": 1.29,
+    "max_s": 1.51,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.16
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.14
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 1.11
+     }
+    }
+   },
+   "D_FIND_PDF": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 1.38,
+    "min_s": 1.21,
+    "max_s": 1.54,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.17
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.15
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 1.13
+     }
+    }
+   },
+   "D_MARATHI": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 1.25,
+    "min_s": 1.04,
+    "max_s": 1.46,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.15
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.14
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 1.05
+     }
+    }
+   },
+   "D_HINDI": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 1.94,
+    "min_s": 1.42,
+    "max_s": 2.46,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.0,
+      "total_s": 0.33
+     },
+     "list_windows": {
+      "calls": 1.0,
+      "total_s": 0.32
+     },
+     "model": {
+      "calls": 1.0,
+      "total_s": 1.56
+     }
+    }
+   },
+   "D_CALC": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 9.84,
+    "min_s": 9.27,
+    "max_s": 10.41,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 2.0,
+      "total_s": 0.28
+     },
+     "desktop_action": {
+      "calls": 5.0,
+      "total_s": 2.71
+     },
+     "desktop_snapshot": {
+      "calls": 12.0,
+      "total_s": 2.18
+     },
+     "focus_window": {
+      "calls": 1.0,
+      "total_s": 0.0
+     },
+     "list_windows": {
+      "calls": 5.5,
+      "total_s": 0.73
+     },
+     "model": {
+      "calls": 3.0,
+      "total_s": 2.69
+     },
+     "screenshot": {
+      "calls": 6.0,
+      "total_s": 0.42
+     }
+    }
+   },
+   "D_CHROME": {
+    "env": "desktop",
+    "runs": 2,
+    "passed": 2,
+    "median_s": 7.1,
+    "min_s": 6.86,
+    "max_s": 7.34,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 2.0,
+      "total_s": 0.27
+     },
+     "desktop_snapshot": {
+      "calls": 1.0,
+      "total_s": 2.32
+     },
+     "focus_window": {
+      "calls": 1.0,
+      "total_s": 0.0
+     },
+     "list_windows": {
+      "calls": 3.0,
+      "total_s": 0.4
+     },
+     "model": {
+      "calls": 3.0,
+      "total_s": 4.03
+     },
+     "screenshot": {
+      "calls": 1.0,
+      "total_s": 0.14
+     }
+    }
+   }
+  },
+  "by_env": {
+   "browser": {
+    "runs": 8,
+    "passed": 8,
+    "success_rate": 1.0,
+    "mean_s": 12.98,
+    "median_s": 6.06,
+    "profile_avg": {
+     "browser_action": {
+      "calls": 2.1,
+      "total_s": 7.85
+     },
+     "browser_inspect": {
+      "calls": 3.1,
+      "total_s": 0.41
+     },
+     "model": {
+      "calls": 3.1,
+      "total_s": 4.68
+     },
+     "screenshot": {
+      "calls": 1.8,
+      "total_s": 0.34
+     }
+    }
+   },
+   "desktop": {
+    "runs": 16,
+    "passed": 16,
+    "success_rate": 1.0,
+    "mean_s": 4.73,
+    "median_s": 1.64,
+    "profile_avg": {
+     "app_discovery": {
+      "calls": 1.2,
+      "total_s": 0.22
+     },
+     "desktop_action": {
+      "calls": 0.6,
+      "total_s": 0.34
+     },
+     "desktop_snapshot": {
+      "calls": 1.6,
+      "total_s": 0.56
+     },
+     "focus_window": {
+      "calls": 0.2,
+      "total_s": 0.0
+     },
+     "list_windows": {
+      "calls": 1.8,
+      "total_s": 0.27
+     },
+     "model": {
+      "calls": 1.5,
+      "total_s": 3.24
+     },
+     "screenshot": {
+      "calls": 0.9,
+      "total_s": 0.07
+     }
+    }
+   }
+  },
+  "harness_process": {
+   "cpu_percent_avg": 7.0,
+   "rss_mb": 194.2
+  }
+ },
+ "records": [
+  {
+   "id": "B_SEARCH",
+   "env": "browser",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 3.43,
+   "steps": 1,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "The cheapest 27-inch monitor is the Kestrel 27-inch monitor, priced at $239.50.\n\nStatus: Result verified.\n\nVerified: the page shows \"Kestrel 27-inch monitor $239.50\"",
+   "asked": [],
+   "final_url": "http://127.0.0.1:62921/shop",
+   "profile": {
+    "browser_action": {
+     "calls": 1,
+     "total_s": 0.165,
+     "max_s": 0.165,
+     "avg_s": 0.165
+    },
+    "browser_inspect": {
+     "calls": 2,
+     "total_s": 0.536,
+     "max_s": 0.401,
+     "avg_s": 0.268
+    },
+    "model": {
+     "calls": 2,
+     "total_s": 2.693,
+     "max_s": 1.503,
+     "avg_s": 1.346
+    },
+    "screenshot": {
+     "calls": 1,
+     "total_s": 0.376,
+     "max_s": 0.376,
+     "avg_s": 0.376
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_FORM",
+   "env": "browser",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 7.46,
+   "steps": 3,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "Registered Sam Taylor for the data workshop (morning session on 20 December 2026, no vegetarian lunch) successfully. Confirmation reference is REG-1042.\n\nStatus: Result verified.\n\nVerified: Registration confirmed Thank you Sam Taylor. Your reference is REG-1042.",
+   "asked": [
+    "confirmation: Confirm this action -> Approve"
+   ],
+   "final_url": "http://127.0.0.1:62921/register",
+   "profile": {
+    "browser_action": {
+     "calls": 3,
+     "total_s": 3.268,
+     "max_s": 2.615,
+     "avg_s": 1.089
+    },
+    "browser_inspect": {
+     "calls": 4,
+     "total_s": 0.361,
+     "max_s": 0.289,
+     "avg_s": 0.09
+    },
+    "model": {
+     "calls": 4,
+     "total_s": 3.74,
+     "max_s": 1.21,
+     "avg_s": 0.935
+    },
+    "screenshot": {
+     "calls": 2,
+     "total_s": 0.222,
+     "max_s": 0.124,
+     "avg_s": 0.111
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_DOWNLOAD",
+   "env": "browser",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 4.67,
+   "steps": 2,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "The annual report PDF was successfully downloaded and inspected. It has a total of 3 pages.\n\nStatus: Result verified.\n\nVerified: the page shows \"[page 1/3] Northwind Annual Report 2025.\"; \"[page 3/3] Outlook: the company plans to open two new offices in 2026.\"",
+   "asked": [],
+   "final_url": "http://127.0.0.1:62921/report.pdf",
+   "profile": {
+    "browser_action": {
+     "calls": 2,
+     "total_s": 1.608,
+     "max_s": 1.524,
+     "avg_s": 0.804
+    },
+    "browser_inspect": {
+     "calls": 3,
+     "total_s": 0.166,
+     "max_s": 0.112,
+     "avg_s": 0.055
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 2.885,
+     "max_s": 1.026,
+     "avg_s": 0.962
+    },
+    "screenshot": {
+     "calls": 2,
+     "total_s": 0.448,
+     "max_s": 0.299,
+     "avg_s": 0.224
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_WEB",
+   "env": "browser",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 9.44,
+   "steps": 2,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "Opened the Wikipedia article about artificial intelligence successfully.\n\nStatus: Result verified.\n\nVerified: the page shows \"Artificial intelligence - Wikipedia\"",
+   "asked": [],
+   "final_url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
+   "profile": {
+    "browser_action": {
+     "calls": 2,
+     "total_s": 5.592,
+     "max_s": 3.275,
+     "avg_s": 2.796
+    },
+    "browser_inspect": {
+     "calls": 3,
+     "total_s": 0.585,
+     "max_s": 0.431,
+     "avg_s": 0.195
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 3.173,
+     "max_s": 1.195,
+     "avg_s": 1.058
+    },
+    "screenshot": {
+     "calls": 1,
+     "total_s": 0.308,
+     "max_s": 0.308,
+     "avg_s": 0.308
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_SEARCH",
+   "env": "browser",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 2.58,
+   "steps": 1,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "Found the cheapest 27-inch monitor on the shop: Kestrel 27-inch monitor, priced at $239.50.\n\nStatus: Result verified.\n\nVerified: the page shows \"Kestrel 27-inch monitor $239.50\"",
+   "asked": [],
+   "final_url": "http://127.0.0.1:62921/shop",
+   "profile": {
+    "browser_action": {
+     "calls": 1,
+     "total_s": 0.053,
+     "max_s": 0.053,
+     "avg_s": 0.053
+    },
+    "browser_inspect": {
+     "calls": 2,
+     "total_s": 0.086,
+     "max_s": 0.068,
+     "avg_s": 0.043
+    },
+    "model": {
+     "calls": 2,
+     "total_s": 2.441,
+     "max_s": 1.252,
+     "avg_s": 1.221
+    },
+    "screenshot": {
+     "calls": 1,
+     "total_s": 0.056,
+     "max_s": 0.056,
+     "avg_s": 0.056
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_FORM",
+   "env": "browser",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 18.26,
+   "steps": 3,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "Registered Sam Taylor for the data workshop on 20 December 2026 (morning session, no vegetarian lunch) successfully. The confirmation reference is REG-1042.\n\nStatus: Result verified.\n\nVerified: Registration confirmed Thank you Sam Taylor. Your reference is REG-1042.",
+   "asked": [
+    "confirmation: Confirm this action -> Approve"
+   ],
+   "final_url": "http://127.0.0.1:62921/register",
+   "profile": {
+    "browser_action": {
+     "calls": 3,
+     "total_s": 2.319,
+     "max_s": 1.847,
+     "avg_s": 0.773
+    },
+    "browser_inspect": {
+     "calls": 4,
+     "total_s": 0.115,
+     "max_s": 0.073,
+     "avg_s": 0.029
+    },
+    "model": {
+     "calls": 4,
+     "total_s": 15.785,
+     "max_s": 13.016,
+     "avg_s": 3.946
+    },
+    "screenshot": {
+     "calls": 2,
+     "total_s": 0.118,
+     "max_s": 0.065,
+     "avg_s": 0.059
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_DOWNLOAD",
+   "env": "browser",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 3.2,
+   "steps": 2,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "The annual report PDF was downloaded and has 3 pages.\n\nStatus: Result verified.\n\nVerified: the page shows \"[page 3/3] Outlook: the company plans to open two new offices in 2026.\"",
+   "asked": [],
+   "final_url": "http://127.0.0.1:62921/report.pdf",
+   "profile": {
+    "browser_action": {
+     "calls": 2,
+     "total_s": 0.292,
+     "max_s": 0.244,
+     "avg_s": 0.146
+    },
+    "browser_inspect": {
+     "calls": 3,
+     "total_s": 0.087,
+     "max_s": 0.05,
+     "avg_s": 0.029
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 2.812,
+     "max_s": 1.042,
+     "avg_s": 0.937
+    },
+    "screenshot": {
+     "calls": 2,
+     "total_s": 0.115,
+     "max_s": 0.062,
+     "avg_s": 0.057
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "B_WEB",
+   "env": "browser",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 54.8,
+   "steps": 3,
+   "outcome": "completed",
+   "claimed": true,
+   "summary": "Successfully opened the Wikipedia article about artificial intelligence. The page is fully loaded and displays the title and introduction of the article.\n\nStatus: Result verified.\n\nVerified: the page shows \"Artificial intelligence - Wikipedia\"; \"Artificial intelligence (AI) is the capability of comp",
+   "asked": [],
+   "final_url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
+   "profile": {
+    "browser_action": {
+     "calls": 3,
+     "total_s": 49.509,
+     "max_s": 47.379,
+     "avg_s": 16.503
+    },
+    "browser_inspect": {
+     "calls": 4,
+     "total_s": 1.356,
+     "max_s": 0.921,
+     "avg_s": 0.339
+    },
+    "model": {
+     "calls": 4,
+     "total_s": 3.912,
+     "max_s": 1.033,
+     "avg_s": 0.978
+    },
+    "screenshot": {
+     "calls": 3,
+     "total_s": 1.108,
+     "max_s": 0.908,
+     "avg_s": 0.369
+    }
+   },
+   "browser_launch_s": 3.7
+  },
+  {
+   "id": "D_FOLDER",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 1.21,
+   "outcome": "completed",
+   "verified": true,
+   "output": "The folder DA Speed Test was created at C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test (checked on disk).",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.16,
+     "max_s": 0.16,
+     "avg_s": 0.16
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.139,
+     "max_s": 0.139,
+     "avg_s": 0.139
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 0.963,
+     "max_s": 0.963,
+     "avg_s": 0.963
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a new folder named 'DA Speed Test' on the Desktop.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_folder",
+      "goal": "Create a folder called 'DA Speed Test' on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "created: C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_FILE",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 1.74,
+   "outcome": "completed",
+   "verified": true,
+   "output": "The folder DA Speed Test already existed at C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test (checked on disk).\n\nCreated C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\speed.txt containing \"Speed test ok\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.351,
+     "max_s": 0.351,
+     "avg_s": 0.351
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.163,
+     "max_s": 0.163,
+     "avg_s": 0.163
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.317,
+     "max_s": 1.317,
+     "avg_s": 1.317
+    }
+   },
+   "steps": 2,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a text file named speed.txt in the DA Speed Test folder on the Desktop containing 'Speed test ok'",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_folder",
+      "goal": "Create the DA Speed Test folder on the Desktop if it does not already exist",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     },
+     {
+      "operation": "create_file",
+      "goal": "Create speed.txt in the DA Speed Test folder on the Desktop containing 'Speed test ok'",
+      "capability": "text_editing",
+      "app_hint": "Notepad",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\speed.txt",
+       "content": "Speed test ok"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "speed.txt",
+    "message": {}
+   },
+   "actions": [
+    "already existed: C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test",
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\speed.txt (13 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_RENAME",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 1.29,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Renamed speed.txt to renamed.txt.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.163,
+     "max_s": 0.163,
+     "avg_s": 0.163
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.148,
+     "max_s": 0.148,
+     "avg_s": 0.148
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.038,
+     "max_s": 1.038,
+     "avg_s": 1.038
+    }
+   },
+   "steps": 0,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Rename speed.txt to renamed.txt in the DA Speed Test folder on the Desktop",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "rename",
+      "goal": "Rename speed.txt to renamed.txt inside the DA Speed Test folder on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "new_name": "renamed.txt",
+       "location": "desktop",
+       "path": "DA Speed Test\\speed.txt"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": {
+     "description": "speed.txt file inside DA Speed Test folder",
+     "keywords": [
+      "speed.txt"
+     ],
+     "extensions": [
+      ".txt"
+     ],
+     "latest": false,
+     "time_hint": "",
+     "folder": "DA Speed Test"
+    },
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_FIND_PDF",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 1.21,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Found sample report.pdf (588 B) in DA Speed Test.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.178,
+     "max_s": 0.178,
+     "avg_s": 0.178
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.163,
+     "max_s": 0.163,
+     "avg_s": 0.163
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 0.934,
+     "max_s": 0.934,
+     "avg_s": 0.934
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Find the PDF file inside the DA Speed Test folder on the Desktop",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "find",
+      "goal": "Find the PDF file in the DA Speed Test folder on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "extensions": [
+        ".pdf"
+       ],
+       "location": "C:\\Users\\mihir\\OneDrive\\Desktop",
+       "path": "DA Speed Test"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": {
+     "description": "PDF file",
+     "keywords": [],
+     "extensions": [
+      ".pdf"
+     ],
+     "latest": false,
+     "time_hint": "",
+     "folder": "DA Speed Test"
+    },
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found sample report.pdf (588 B) in DA Speed Test"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_MARATHI",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 1.46,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Created C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\todo.txt containing \"doodh aan\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.149,
+     "max_s": 0.149,
+     "avg_s": 0.149
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.135,
+     "max_s": 0.135,
+     "avg_s": 0.135
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.255,
+     "max_s": 1.255,
+     "avg_s": 1.255
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a todo.txt file inside the DA Speed Test folder on the desktop and write 'doodh aan' in it.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_file",
+      "goal": "Create todo.txt file inside DA Speed Test folder on the desktop with content 'doodh aan'",
+      "capability": "file_manager",
+      "app_hint": "",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\todo.txt",
+       "content": "doodh aan"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "todo.txt",
+    "message": {}
+   },
+   "actions": [
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\todo.txt (9 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_HINDI",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 2.46,
+   "outcome": "completed",
+   "verified": true,
+   "output": "The folder DA Speed Test already existed at C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test (checked on disk).\n\nCreated C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\notes.txt containing \"kal meeting hai\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.406,
+     "max_s": 0.406,
+     "avg_s": 0.406
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.39,
+     "max_s": 0.39,
+     "avg_s": 0.39
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.997,
+     "max_s": 1.997,
+     "avg_s": 1.997
+    }
+   },
+   "steps": 2,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a file named notes.txt on the Desktop inside the 'DA Speed Test' folder with the content 'kal meeting hai'.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_folder",
+      "goal": "Create the folder 'DA Speed Test' on the Desktop if it does not exist",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     },
+     {
+      "operation": "create_file",
+      "goal": "Create notes.txt with the specified text inside the 'DA Speed Test' folder on the Desktop",
+      "capability": "text_editing",
+      "app_hint": "Notepad",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\notes.txt",
+       "content": "kal meeting hai"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "notes.txt",
+    "message": {}
+   },
+   "actions": [
+    "already existed: C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test",
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\notes.txt (15 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_CALC",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 10.41,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Calculated 25 times 4 resulting in 100 (Evidence: on screen: \"Expression is 25 × 4=\"; \"Display is 100\")",
+   "asked": [
+    "Allow DirectAct to use Calculator? -> Allow once"
+   ],
+   "profile": {
+    "app_discovery": {
+     "calls": 2,
+     "total_s": 0.275,
+     "max_s": 0.139,
+     "avg_s": 0.137
+    },
+    "desktop_action": {
+     "calls": 5,
+     "total_s": 2.708,
+     "max_s": 0.574,
+     "avg_s": 0.542
+    },
+    "desktop_snapshot": {
+     "calls": 12,
+     "total_s": 2.29,
+     "max_s": 0.427,
+     "avg_s": 0.191
+    },
+    "focus_window": {
+     "calls": 1,
+     "total_s": 0.0,
+     "max_s": 0.0,
+     "avg_s": 0.0
+    },
+    "list_windows": {
+     "calls": 6,
+     "total_s": 0.778,
+     "max_s": 0.204,
+     "avg_s": 0.13
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 2.866,
+     "max_s": 1.037,
+     "avg_s": 0.955
+    },
+    "screenshot": {
+     "calls": 6,
+     "total_s": 0.439,
+     "max_s": 0.095,
+     "avg_s": 0.073
+    }
+   },
+   "steps": 7,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Open the Calculator app and calculate 25 times 4",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "operate_app",
+      "goal": "Open Calculator and calculate 25 times 4",
+      "capability": "calculator",
+      "app_hint": "Calculator",
+      "params": {}
+     }
+    ],
+    "app_hint": "Calculator",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found Calculator",
+    "started Calculator: \"Calculator\" [ApplicationFrameHost.exe]",
+    "invoked",
+    "invoked",
+    "invoked",
+    "invoked",
+    "invoked"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_CHROME",
+   "env": "desktop",
+   "repeat": 0,
+   "passed": true,
+   "seconds": 7.34,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Searched for artificial intelligence on Google Chrome and displayed the search results. (Evidence: verified: The browser is currently displaying Google search results for 'artificial intelligence' as shown by the title 'artificial intelligence - Google Search', the address bar URL, and the visible s",
+   "asked": [
+    "Allow DirectAct to use Google Chrome? -> Allow once"
+   ],
+   "profile": {
+    "app_discovery": {
+     "calls": 2,
+     "total_s": 0.271,
+     "max_s": 0.172,
+     "avg_s": 0.136
+    },
+    "desktop_snapshot": {
+     "calls": 1,
+     "total_s": 2.414,
+     "max_s": 2.414,
+     "avg_s": 2.414
+    },
+    "focus_window": {
+     "calls": 1,
+     "total_s": 0.001,
+     "max_s": 0.001,
+     "avg_s": 0.001
+    },
+    "list_windows": {
+     "calls": 3,
+     "total_s": 0.399,
+     "max_s": 0.158,
+     "avg_s": 0.133
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 4.149,
+     "max_s": 2.599,
+     "avg_s": 1.383
+    },
+    "screenshot": {
+     "calls": 1,
+     "total_s": 0.146,
+     "max_s": 0.146,
+     "avg_s": 0.146
+    }
+   },
+   "steps": 2,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Open Google Chrome and search for artificial intelligence",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "operate_app",
+      "goal": "Open Google Chrome and search for artificial intelligence",
+      "capability": "browser",
+      "app_hint": "Google Chrome",
+      "params": {}
+     }
+    ],
+    "app_hint": "Google Chrome",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found Google Chrome (C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe)",
+    "Google Chrome is already open: using \"artificial intelligence - Google Search - Google Chrome\" [chrome.exe]"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_FOLDER",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 13.26,
+   "outcome": "completed",
+   "verified": true,
+   "output": "The folder DA Speed Test was created at C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test (checked on disk).",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.132,
+     "max_s": 0.132,
+     "avg_s": 0.132
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.11,
+     "max_s": 0.11,
+     "avg_s": 0.11
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 13.08,
+     "max_s": 13.08,
+     "avg_s": 13.08
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a new folder named DA Speed Test on the Desktop",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_folder",
+      "goal": "Create a folder called DA Speed Test on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "created: C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_FILE",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 13.62,
+   "outcome": "completed",
+   "verified": true,
+   "output": "The folder DA Speed Test already existed at C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test (checked on disk).\n\nCreated C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\speed.txt containing \"Speed test ok\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.138,
+     "max_s": 0.138,
+     "avg_s": 0.138
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.123,
+     "max_s": 0.123,
+     "avg_s": 0.123
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 13.414,
+     "max_s": 13.414,
+     "avg_s": 13.414
+    }
+   },
+   "steps": 2,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a text file named speed.txt in the DA Speed Test folder on the Desktop with the content Speed test ok",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_folder",
+      "goal": "Create the DA Speed Test folder on the Desktop if it does not exist",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     },
+     {
+      "operation": "create_file",
+      "goal": "Create the text file speed.txt inside the DA Speed Test folder with the specified content",
+      "capability": "text_editing",
+      "app_hint": "Notepad",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\speed.txt",
+       "content": "Speed test ok"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "speed.txt",
+    "message": {}
+   },
+   "actions": [
+    "already existed: C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test",
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\speed.txt (13 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_RENAME",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 1.51,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Renamed speed.txt to renamed.txt.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.155,
+     "max_s": 0.155,
+     "avg_s": 0.155
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.139,
+     "max_s": 0.139,
+     "avg_s": 0.139
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.174,
+     "max_s": 1.174,
+     "avg_s": 1.174
+    }
+   },
+   "steps": 0,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Rename the file speed.txt in the DA Speed Test folder on the Desktop to renamed.txt",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "rename",
+      "goal": "Rename speed.txt to renamed.txt inside the DA Speed Test folder on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "new_name": "renamed.txt",
+       "location": "desktop",
+       "path": "DA Speed Test\\speed.txt"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": {
+     "description": "speed.txt in DA Speed Test folder",
+     "keywords": [
+      "speed.txt"
+     ],
+     "extensions": [
+      ".txt"
+     ],
+     "latest": false,
+     "time_hint": "",
+     "folder": "DA Speed Test"
+    },
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_FIND_PDF",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 1.54,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Found sample report.pdf (588 B) in DA Speed Test.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.16,
+     "max_s": 0.16,
+     "avg_s": 0.16
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.147,
+     "max_s": 0.147,
+     "avg_s": 0.147
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.321,
+     "max_s": 1.321,
+     "avg_s": 1.321
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Find the PDF in the DA Speed Test folder on the Desktop",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "find",
+      "goal": "Find the PDF file inside the DA Speed Test folder on the Desktop",
+      "capability": "file_manager",
+      "app_hint": "File Explorer",
+      "params": {
+       "extensions": [
+        ".pdf"
+       ],
+       "location": "desktop",
+       "path": "DA Speed Test"
+      }
+     }
+    ],
+    "app_hint": "File Explorer",
+    "file": {
+     "description": "PDF file in DA Speed Test folder",
+     "keywords": [
+      "da",
+      "speed",
+      "test",
+      "folder"
+     ],
+     "extensions": [
+      ".pdf"
+     ],
+     "latest": false,
+     "time_hint": "",
+     "folder": "DA Speed Test"
+    },
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found sample report.pdf (588 B) in DA Speed Test"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_MARATHI",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 1.04,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Created C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\todo.txt containing \"doodh aan\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.16,
+     "max_s": 0.16,
+     "avg_s": 0.16
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.146,
+     "max_s": 0.146,
+     "avg_s": 0.146
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 0.84,
+     "max_s": 0.84,
+     "avg_s": 0.84
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a todo.txt file inside the DA Speed Test folder on the desktop and write 'doodh aan' in it.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_file",
+      "goal": "Create todo.txt inside DA Speed Test folder on the desktop with content 'doodh aan'",
+      "capability": "text_editing",
+      "app_hint": "",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\todo.txt",
+       "content": "doodh aan"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\todo.txt (9 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_HINDI",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 1.42,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Created C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\notes.txt containing \"kal meeting hai\" — checked by reading it back.",
+   "asked": [],
+   "profile": {
+    "app_discovery": {
+     "calls": 1,
+     "total_s": 0.26,
+     "max_s": 0.26,
+     "avg_s": 0.26
+    },
+    "list_windows": {
+     "calls": 1,
+     "total_s": 0.247,
+     "max_s": 0.247,
+     "avg_s": 0.247
+    },
+    "model": {
+     "calls": 1,
+     "total_s": 1.125,
+     "max_s": 1.125,
+     "avg_s": 1.125
+    }
+   },
+   "steps": 1,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Create a file named notes.txt with the content 'kal meeting hai' inside the DA Speed Test folder on the Desktop.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "create_file",
+      "goal": "Create notes.txt with the content 'kal meeting hai' in the DA Speed Test folder on the Desktop",
+      "capability": "text_editing",
+      "app_hint": "",
+      "params": {
+       "location": "desktop",
+       "path": "DA Speed Test\\notes.txt",
+       "content": "kal meeting hai"
+      }
+     }
+    ],
+    "app_hint": "",
+    "file": null,
+    "save_as": "notes.txt",
+    "message": {}
+   },
+   "actions": [
+    "C:\\Users\\mihir\\OneDrive\\Desktop\\DA Speed Test\\notes.txt (15 bytes, content read back)"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_CALC",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 9.27,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Calculated 25 times 4 resulting in 100 using the Calculator app (Evidence: on screen: \"Expression is 25 × 4=\"; \"Display is 100\")",
+   "asked": [
+    "Allow DirectAct to use Calculator? -> Allow once"
+   ],
+   "profile": {
+    "app_discovery": {
+     "calls": 2,
+     "total_s": 0.286,
+     "max_s": 0.157,
+     "avg_s": 0.143
+    },
+    "desktop_action": {
+     "calls": 5,
+     "total_s": 2.722,
+     "max_s": 0.618,
+     "avg_s": 0.544
+    },
+    "desktop_snapshot": {
+     "calls": 12,
+     "total_s": 2.066,
+     "max_s": 0.356,
+     "avg_s": 0.172
+    },
+    "focus_window": {
+     "calls": 1,
+     "total_s": 0.0,
+     "max_s": 0.0,
+     "avg_s": 0.0
+    },
+    "list_windows": {
+     "calls": 5,
+     "total_s": 0.692,
+     "max_s": 0.23,
+     "avg_s": 0.138
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 2.504,
+     "max_s": 0.88,
+     "avg_s": 0.835
+    },
+    "screenshot": {
+     "calls": 6,
+     "total_s": 0.406,
+     "max_s": 0.073,
+     "avg_s": 0.068
+    }
+   },
+   "steps": 7,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Open Calculator and calculate 25 times 4",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "operate_app",
+      "goal": "Open Calculator and calculate 25 times 4",
+      "capability": "calculator",
+      "app_hint": "Calculator",
+      "params": {}
+     }
+    ],
+    "app_hint": "Calculator",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found Calculator",
+    "started Calculator: \"Calculator\" [ApplicationFrameHost.exe]",
+    "invoked",
+    "invoked",
+    "invoked",
+    "invoked",
+    "invoked"
+   ],
+   "startup_app_prefetch_s": 6.98
+  },
+  {
+   "id": "D_CHROME",
+   "env": "desktop",
+   "repeat": 1,
+   "passed": true,
+   "seconds": 6.86,
+   "outcome": "completed",
+   "verified": true,
+   "output": "Searched for artificial intelligence on Google and displayed the search results page answering the goal. (Evidence: verified: Google Chrome is open and displaying the Google Search results page for 'artificial intelligence', as confirmed by the window title 'artificial intelligence - Google Search -",
+   "asked": [
+    "Allow DirectAct to use Google Chrome? -> Allow once"
+   ],
+   "profile": {
+    "app_discovery": {
+     "calls": 2,
+     "total_s": 0.278,
+     "max_s": 0.172,
+     "avg_s": 0.139
+    },
+    "desktop_snapshot": {
+     "calls": 1,
+     "total_s": 2.22,
+     "max_s": 2.22,
+     "avg_s": 2.22
+    },
+    "focus_window": {
+     "calls": 1,
+     "total_s": 0.0,
+     "max_s": 0.0,
+     "avg_s": 0.0
+    },
+    "list_windows": {
+     "calls": 3,
+     "total_s": 0.395,
+     "max_s": 0.157,
+     "avg_s": 0.132
+    },
+    "model": {
+     "calls": 3,
+     "total_s": 3.914,
+     "max_s": 2.267,
+     "avg_s": 1.305
+    },
+    "screenshot": {
+     "calls": 1,
+     "total_s": 0.131,
+     "max_s": 0.131,
+     "avg_s": 0.131
+    }
+   },
+   "steps": 2,
+   "plan": {
+    "execution_mode": "desktop",
+    "objective": "Open Google Chrome and search for artificial intelligence.",
+    "understood_by": "ai",
+    "steps": [
+     {
+      "operation": "operate_app",
+      "goal": "Open Google Chrome and search for artificial intelligence",
+      "capability": "browser",
+      "app_hint": "Google Chrome",
+      "params": {}
+     }
+    ],
+    "app_hint": "Google Chrome",
+    "file": null,
+    "save_as": "",
+    "message": {}
+   },
+   "actions": [
+    "found Google Chrome (C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe)",
+    "Google Chrome is already open: using \"artificial intelligence - Google Search - Google Chrome\" [chrome.exe]"
+   ],
+   "startup_app_prefetch_s": 6.98
+  }
+ ]
+}
