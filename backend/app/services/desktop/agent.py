@@ -501,8 +501,8 @@ class DesktopAgent:
         if approved is not None:
             ctx.queue = []
             ctx.consequential_done.append((approved["category"], label))
-            if approved.get("details", {}).get("approved_by") == "your request":
-                ctx.spec.authorized_send["used"] = True        # one authorized send per request
+            if ctx.spec.authorized_send and approved["category"] == "send":
+                ctx.spec.authorized_send["used"] = True        # one send per request; another one needs you
             ctx.history.append(f"CONSEQUENTIAL ACTION PERFORMED (approved): {label}. Do not repeat it.")
             await self._collect_evidence(ctx, approved)
         after = None
@@ -544,8 +544,9 @@ class DesktopAgent:
             ok, why, others = authorized_send_check(snap, auth)
             if auth.get("used"):
                 ok, why = False, "the requested message was already sent once in this task; a second send needs you"
-            if ok:
-                auth["baseline"] = await self._message_count(snap, auth.get("text", ""))
+            if auth.get("file"):
+                ok, why = False, f"a file ({auth['file']}) is being sent: you confirm what leaves this PC"
+            auth["baseline"] = await self._message_count(snap, auth.get("text") or auth.get("file", ""))
             if ok:
                 details = {"type": "message_send", "category": "send", "action": label,
                            "application": app.name if app else "", "recipient": auth.get("recipient", ""),
@@ -574,6 +575,10 @@ class DesktopAgent:
             lines.append(f"Subject: {review['subject']}")
         if review.get("body_preview"):
             lines.append(f"Message: {review['body_preview']}")
+        if auth and auth.get("file") and decision.category == "send":
+            lines.append(f"Chat: {auth.get('recipient', '')}")
+            lines.append(f"File: {auth['file']}" + (" — attached in the window" if any(
+                a.get("name") == auth["file"] for a in ctx.state.attachments) else ""))
         if review.get("attachments"):
             lines.append("Attachments: " + ", ".join(f"{a['name']} ({a.get('size_label') or '?'})"
                                                       + ("" if a.get("verified") else " — not confirmed in the window")
@@ -621,7 +626,7 @@ class DesktopAgent:
             texts = " ".join([snap.window.title, snap.all_text(), parent.all_text() if parent else ""])
             ctx.last_snap = snap
             auth = ctx.spec.authorized_send or {}
-            auth_text = auth.get("text") or ""
+            auth_text = auth.get("text") or auth.get("file") or ""
             if approved["category"] == "send" and auth_text and "baseline" in auth:
                 now = await self._message_count(snap, auth_text)
                 if now > auth["baseline"]:

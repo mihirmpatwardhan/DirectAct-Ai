@@ -413,7 +413,10 @@ async def _handle_chat_message(
             created_at=datetime.utcnow(),
         )
         db.add(user_msg)
-        await db.flush()
+        # Commit now: a flushed-but-open write transaction would hold SQLite's write lock for the whole task
+        # (minutes for desktop/browser work), and every other write during it — app permissions, task
+        # records, memory — failed with "database is locked".
+        await db.commit()
 
         # 2. Orchestrator pipeline (routing + security + action log)
         try:

@@ -3,13 +3,30 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy import inspect, text
 from app.core.config import settings
 
+_IS_SQLITE = settings.database_url.startswith("sqlite")
+
 engine = create_async_engine(
     settings.database_url,
     # SQL echo is extremely noisy and emits emoji encoding errors on the
     # Windows CP1252 console. Keep it opt-in for explicit DEBUG log level.
     echo=settings.debug and settings.log_level.lower() == "debug",
     future=True,
+    # SQLite: wait for a busy writer instead of failing after the default 5 s.
+    connect_args={"timeout": 30} if _IS_SQLITE else {},
 )
+
+if _IS_SQLITE:
+    from sqlalchemy import event
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):  # pragma: no cover - exercised by every connection
+        # WAL lets readers work while one task writes; busy_timeout matches the connect timeout.
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cur.close()
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,

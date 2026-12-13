@@ -604,7 +604,7 @@ class ExecutionOrchestrator:
                 created_at=datetime.utcnow(),
             )
             db.add(log)
-            await db.flush()
+            await db.commit()       # never keep the write lock open while the task runs
         except Exception as e:
             logger.error(f"Failed to log action: {e}")
 

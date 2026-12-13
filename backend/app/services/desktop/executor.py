@@ -251,10 +251,19 @@ class DesktopExecutor:
     async def _do_click_element(self, action, state, snap, app) -> ExecResult:
         snap, el = await self.resolve(action, state, snap)
         before = await self._handles()
+        detail = await self._activate(snap, el)
+        new = await self._new_window_after(before, state, timeout=self.open_wait(el))
+        if new is not None:
+            state.window = new if not new.is_dialog or new.owner_handle is None else state.window
+            return ExecResult(f"{detail}; a new window opened: {new.label()}", window=new)
+        return ExecResult(detail)
+
+    async def _activate(self, snap: UISnapshot, el: UIElement) -> str:
+        """Activate a control through accessibility. Web content inside desktop apps often reports a default
+        action that does nothing: if the window did not change, click the element itself at its CURRENT
+        accessibility bounds (never a stored coordinate)."""
         detail = await self.adapter.invoke(snap, el.ref)
         if detail == "default action" and hasattr(self.adapter, "click_element_center"):
-            # Web content inside desktop apps often reports a default action that does nothing: if the window did
-            # not change, click the element itself (at its current accessibility bounds).
             await asyncio.sleep(0.6)
             try:
                 after = await self.adapter.snapshot(snap.window.handle, 400)
@@ -263,11 +272,7 @@ class DesktopExecutor:
                 unchanged = False
             if unchanged:
                 detail = await self.adapter.click_element_center(snap, el.ref)
-        new = await self._new_window_after(before, state, timeout=self.open_wait(el))
-        if new is not None:
-            state.window = new if not new.is_dialog or new.owner_handle is None else state.window
-            return ExecResult(f"{detail}; a new window opened: {new.label()}", window=new)
-        return ExecResult(detail)
+        return detail
 
     async def _do_set_value(self, action, state, snap, app) -> ExecResult:
         return await self._type(action, state, snap, append=False)
@@ -545,7 +550,7 @@ class DesktopExecutor:
             raise DesktopError(DesktopErrorKind.ELEMENT_NOT_FOUND,
                                "No attachment control (Attach / Insert file / Add file / Browse) is visible in "
                                f"\"{s.window.title}\". It may be inside a menu such as Insert or a '+' button.")
-        await self.adapter.invoke(s, ctrl.ref)
+        await self._activate(s, ctrl)
         dialog = await self.find_file_dialog(state, timeout=10)
         if dialog is None:
             raise DesktopError(DesktopErrorKind.TIMEOUT, f"\"{ctrl.display_name}\" was pressed but no file dialog "
@@ -560,7 +565,7 @@ class DesktopExecutor:
         while time.monotonic() < deadline:
             self._check_cancel(state)
             s2, _ = await self.surface(state)
-            if s2.contains_text(name) or s2.contains_text(stem):
+            if s2.contains_text(name) or s2.contains_text(stem) or await self._documents_show(s2, stem):
                 seen = True
                 break
             await asyncio.sleep(0.5)
@@ -573,11 +578,28 @@ class DesktopExecutor:
         return ExecResult(f"selected {name} in the file dialog, but the application does not show it as attached "
                           "yet", verified=False, artifact=art)
 
+    async def _documents_show(self, snap: UISnapshot, text: str) -> bool:
+        """Apps built on web views show their content only as document text, not as named controls."""
+        getter = getattr(self.adapter, "document_text", None)
+        if getter is None or not text:
+            return False
+        for e in snap.elements:
+            if e.role == "Document":
+                try:
+                    t = await getter(snap, e.ref)
+                except Exception:
+                    t = None
+                if t and norm(text) in norm(t):
+                    return True
+        return False
+
     async def find_file_dialog(self, state: DesktopRunState, timeout: float) -> Optional[WindowInfo]:
-        """A standard Open/Save dialog (or any dialog with a file-name box) belonging to the task's app."""
+        """A standard Open/Save dialog (or any dialog with a file-name box) belonging to the task's app — the app's
+        own process or one of its child processes (embedded web content opens file pickers from those)."""
         pids = set(state.launched_pids)
         if state.window is not None:
             pids.add(state.window.process_id)
+            pids |= _child_pids(state.window.process_id)
         deadline = time.monotonic() + timeout
         while True:
             self._check_cancel(state)
@@ -876,6 +898,14 @@ class DesktopExecutor:
                 r"edit|sign in|log ?in|more|details|help|about|export|import|share)\b", name):
             return 1.2
         return 0.45
+
+
+def _child_pids(pid: int) -> set:
+    try:
+        import psutil
+        return {c.pid for c in psutil.Process(pid).children(recursive=True)}
+    except Exception:
+        return set()
 
 
 # ── pure helpers (unit-tested) ────────────────────────────────────────────────

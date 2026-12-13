@@ -196,7 +196,10 @@ def intent_prompt(text: str, env: Environment) -> str:
         "- Messaging (WhatsApp, Telegram, Teams, Signal, …): one operate_app subtask with capability messaging, the "
         "app in app_hint, and the message object filled. If the user asked for a language (\"in English\", "
         "\"English madhe\", \"angrezi mein\"), message.text is the natural translation; otherwise keep their words. "
-        "Never invent the recipient: if none was given, add missing_information field recipient.\n"
+        "Never invent the recipient: if none was given, add missing_information field recipient. To SEND A FILE "
+        "in a chat (\"send this pdf … to Rahul\"), describe the file in \"file\" (its name words as keywords), add a "
+        "find subtask before the messaging one, and set message.text to ONLY the words the user wants to send with "
+        "it (empty when none) — never the file name as the text. params.location only when the user named a place.\n"
         "- Email: never invent an email address; if none was given, add it to missing_information.\n"
         "- Keywords are words likely to appear in the file name. Ask (missing_information) only when something "
         "essential is genuinely missing; never ask which application or folder when the request or this PC makes "
@@ -254,7 +257,11 @@ def plan_from_model(raw: dict, text: str) -> DesktopPlan:
                  app_hint=str(raw.get("app_hint") or "")[:120])]
     if message and not message["recipient"] and not any(m["field"] == "recipient" for m in missing):
         missing.append({"field": "recipient", "question": "Who should I send the message to?"})
-    if message and not message["text"] and not any(m["field"] == "message" for m in missing):
+    sends_file = bool(raw.get("file")) and any(s.operation == "find" for s in steps)
+    if message and sends_file and _norm_words(message["text"]) and \
+            _norm_words(message["text"]) <= _norm_words(json.dumps(raw.get("file"), ensure_ascii=False)):
+        message["text"] = ""          # the file's own name is not a message to type
+    if message and not message["text"] and not sends_file and not any(m["field"] == "message" for m in missing):
         missing.append({"field": "message", "question": "What should the message say?"})
     if message:
         # the email-address question does not apply to chat messages
@@ -690,8 +697,10 @@ class DesktopExecutionProvider:
             folder = os.path.join(base, rel) if rel else base
             if not os.path.isdir(folder):
                 folder = os.path.dirname(folder) if rel and os.path.isdir(os.path.dirname(folder)) else ""
-            if folder and run.policy.check(folder, READ).allowed and (rel or loc):
-                # a bare standard folder ("documents") is a scope too; the whole policy is not
+            said = _norm_words(run.ctx.task_goal)
+            named = _norm_words(os.path.basename(folder)) or _norm_words(loc)
+            if folder and run.policy.check(folder, READ).allowed and named and named <= said:
+                # only a place the user actually named narrows the search (not the model's guess)
                 return os.path.realpath(folder)
         return ""
 
@@ -1126,8 +1135,27 @@ class DesktopExecutionProvider:
             prepared["recipient"] = plan.recipient
         files: list[str] = []
         criteria: list[str] = []
+        msg = plan.message or {}
+        chat = step.capability == "messaging" or (bool(msg) and not email)
+        if run.file is not None and chat:
+            # Sending a file to someone shares it: the folder must allow sharing, or the user allows it now.
+            d = run.policy.check(run.file.path, SHARE)
+            if not d.allowed:
+                ans = await self._ask(run, InterventionKind.CONFIRMATION, "Share this file?",
+                                      f"You asked me to send {run.file.name} ({human_size(run.file.size)}) to "
+                                      f"{msg.get('recipient') or 'this chat'} in {app.name}. Its folder is not set up "
+                                      "for sharing files. Allow sending this one file?",
+                                      options=["Allow once", "Deny"], free_text=False,
+                                      details={"type": "data_transfer", "files": [run.file.to_dict()],
+                                               "destination": f"{app.name}: {msg.get('recipient', '')}"})
+                _audit(run.task_id, run.session_id, "file_share_consent", "ALLOW" if ans == "Allow once" else "BLOCK",
+                       f"{run.file.name} → {app.name}")
+                if ans != "Allow once":
+                    return await self._finish(run, "denied", f"You denied it, so {run.file.name} was not sent.")
         if run.file is not None:
             op = SHARE if email else READ
+            if chat:
+                op = READ                     # sharing was checked (or allowed by the user) above
             d = run.policy.check(run.file.path, op)
             if not d.allowed:
                 return await self._finish(run, "blocked", f"I can't use {run.file.name}: {d.reason}.")
@@ -1140,7 +1168,7 @@ class DesktopExecutionProvider:
         if email and not plan.stop_before_send:
             criteria += ["approved:send", "evidence:send"]
         work_folder = self._work_folder(run)
-        open_target = run.file.path if (run.file is not None and not email) else ""
+        open_target = run.file.path if (run.file is not None and not email and not chat) else ""
         if not open_target and "file_manager" in app.capabilities:
             scoped = self._scope_roots(run)
             named = [f["path"] for f in run.env.folders
@@ -1160,10 +1188,12 @@ class DesktopExecutionProvider:
             prepared.setdefault("save_as", target)
         goal = step.goal
         authorized_send: dict = {}
-        msg = plan.message or {}
-        if step.capability == "messaging" or (msg and not email):
+        if chat:
             who, text = msg.get("recipient", ""), msg.get("text", "")
             prepared = {"recipient": who, "message": text}
+            if run.file is not None:
+                prepared["file"] = run.file.path
+                return await self._send_file_in_chat(run, step, app, who, text, files, plan)
             goal = (f"In {app.name}, send the prepared message to {who}. Open the conversation: use the app's search "
                     f"box to search for \"{who}\" and open the chat or contact that matches. If MORE THAN ONE chat or "
                     f"contact matches \"{who}\", do not choose: use ask_user with the matching names as options. If "
@@ -1196,6 +1226,41 @@ class DesktopExecutionProvider:
                                open_file=open_target,
                                new_document=bool(plan.save_as) and not open_target and not email,
                                objective=plan.objective, authorized_send=authorized_send)
+        agent = DesktopAgent(self.llm, self.hitl, self.lifecycle, runtime.executor(), emitter=self.emit,
+                             max_steps=self.max_desktop_steps, stream_screenshots=self.stream_screenshots,
+                             on_event=self._agent_event_hook(), is_stopped=runtime.is_stopped)
+        res: DesktopResult = await agent.run(task_id=run.task_id, session_id=run.session_id, user_id=run.user_id,
+                                             spec=spec, files=run.policy)
+        run.step += res.steps + 1
+        run.attachments = res.attachments
+        if res.outcome == "denied":
+            return await self._finish(run, "denied", res.summary)
+        if not res.success and res.outcome != "completed_unverified":
+            return await self._finish(run, "failed" if res.outcome != "blocked" else "blocked", res.summary)
+        run.verified_parts.append(bool(res.verified))
+        run.notes.append(res.summary)
+        return None
+
+    async def _send_file_in_chat(self, run: _Run, step: Step, app, who: str, text: str, files: list,
+                                 plan) -> Optional[DesktopModeResult]:
+        """Send a local file to a person in a chat application, with the same generic loop as messages: open the
+        conversation, attach the file through the app's own attach control and file dialog, add the user's words
+        if any, send (the user approves what leaves the PC), and confirm the file is shown in the conversation."""
+        f = run.file
+        goal = (f"In {app.name}, send the file {f.name} to {who}. Open the conversation: search for \"{who}\" in "
+                "the app's search box and open the matching chat or contact. If MORE THAN ONE chat or contact matches, "
+                "do not choose: use ask_user with the matching names as options. If the app shows a sign-in, QR code "
+                "or 'link device' screen, use ask_user to ask the user to sign in. In the open conversation use "
+                f"attach_file with the path {f.path} (it finds the attach control and the document option, uses the "
+                "file dialog and checks the file is attached)" +
+                (f", type exactly the prepared message as the caption/message" if text else "") +
+                ", then send it (the Send button or Enter) and finish with done once the file is shown in the "
+                "conversation.")
+        criteria = [f"chat_with:{who}", f"message_sent:{os.path.splitext(f.name)[0]}"]
+        spec = DesktopTaskSpec(goal=goal, app=app, prepared={"recipient": who, "message": text, "file": f.path},
+                               files=files, success_criteria=criteria, step_offset=run.step,
+                               folders=list(run.env.folders), objective=plan.objective,
+                               authorized_send={"recipient": who, "text": text, "file": f.name})
         agent = DesktopAgent(self.llm, self.hitl, self.lifecycle, runtime.executor(), emitter=self.emit,
                              max_steps=self.max_desktop_steps, stream_screenshots=self.stream_screenshots,
                              on_event=self._agent_event_hook(), is_stopped=runtime.is_stopped)
@@ -1495,6 +1560,10 @@ _NOT_AN_APP = re.compile(r"\b(folder|folders|file|files|document|documents|repor
 def _generic_app_words(words: str) -> bool:
     w = (words or "").strip()
     return not w or bool(_GENERIC_APP.match(w)) or bool(_NOT_AN_APP.search(w))
+
+
+def _norm_words(text: str) -> set:
+    return {w for w in re.split(r"[^\w]+", (text or "").lower()) if w}
 
 
 def _tokens_of(path: str) -> list[str]:
