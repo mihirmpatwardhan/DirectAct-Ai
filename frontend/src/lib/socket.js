@@ -106,6 +106,13 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
     case 'intervention_requested':
       store.addIntervention({ ...evt, session_id: evt.session_id ?? sid });
       break;
+    case 'intervention_updated':
+      // The server moved the request's window (the user is typing) or marked it as waiting (no input for a while).
+      store.updateIntervention(evt.intervention_id, {
+        ...(evt.deadline_at ? { deadline_at: evt.deadline_at } : {}),
+        hitl_state: evt.hitl_state, notice: evt.message || null,
+      });
+      break;
     case 'intervention_resolved':
       store.closeIntervention(evt.intervention_id);
       if (evt.outcome === 'timed_out') {
@@ -223,6 +230,19 @@ export const sendChat = (sid, content, { executionMode, resumeTaskId } = {}) =>
 export const sendReply = (interventionId, taskId, text, channel) => {
   useApp.getState().setInterventionFeedback(interventionId, 'Sending…', true);
   socket.send({ type: 'intervention_response', intervention_id: interventionId, task_id: taskId, text, channel });
+};
+
+/**
+ * The user is typing, pasting or dictating a reply: the server restarts the request's inactivity window.
+ * Sent only while connected (an offline signal is meaningless) and at most every 3 s per request.
+ */
+const lastActivity = new Map();
+export const sendActivity = (interventionId, kind = 'typing', now = Date.now()) => {
+  if (!interventionId || now - (lastActivity.get(interventionId) || 0) < 3000) return false;
+  if (socket.ws?.readyState !== 1) return false;
+  lastActivity.set(interventionId, now);
+  socket.ws.send(JSON.stringify({ type: 'intervention_activity', intervention_id: interventionId, kind }));
+  return true;
 };
 
 export const sendCancelTask = (taskId) => socket.send({ type: 'cancel_task', task_id: taskId });

@@ -659,6 +659,16 @@ class BrowserAgent:
                 self._record(ctx, "user_decision", f"Denied: {label}", snap.url,
                              {"decision": "deny", "action": fingerprint})
                 return None
+            if not by_request and getattr(action, "ref", None):
+                # The user may have answered minutes later: the approval is for THIS element on THIS page.
+                # If the page moved on or the element is gone, nothing runs and the step is decided again.
+                fresh = await self._observe(ctx)
+                if not _same_page(fresh.url, snap.url) or fresh.element(action.ref) is None:
+                    ctx.history.append(f"While waiting for the approval the page changed, so \"{label}\" was NOT "
+                                       "done. Look at the page again; the action needs a fresh approval.")
+                    self._record(ctx, "user_decision", f"Approval not used (page changed): {label}", fresh.url,
+                                 {"decision": "stale"})
+                    return None
             self._record(ctx, "user_decision", f"Approved: {label}", snap.url,
                          {"decision": "approve", "action": fingerprint})
             ctx.approved_now = (decision.category, label)

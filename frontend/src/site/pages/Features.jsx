@@ -36,7 +36,7 @@ const GROUPS = [
     items: [
       [Hand, 'Approvals for consequential actions', 'Buying, paying, sending, posting, deleting and account changes always need your Approve, one action at a time.'],
       [Mic, 'Voice and text', 'Replies and requests can be read aloud with an AI voice in English, Marathi or Hindi. Answer by typing, tapping an option or speaking, where your browser supports speech recognition.'],
-      [Clock3, '120-second reply window', 'A visible countdown on every question. If time runs out, only that task stops and its progress is kept.'],
+      [Clock3, 'Questions that wait for you', 'Typing, pasting or speaking keeps a question open, and an unanswered question simply waits. Silence never approves anything.'],
     ],
   },
   {

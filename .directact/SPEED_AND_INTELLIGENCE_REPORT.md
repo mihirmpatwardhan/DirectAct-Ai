@@ -209,3 +209,31 @@ The send rule from section 7 already covered explicit sends.
 - D_CHROME took 94 s in this run, against 7 s earlier: Chrome's window reads were slow (36 s) while the person's own Chrome was open.
 
 **Tests:** backend 427 passed, frontend 36 passed, production build OK.
+
+## 9. Adaptive question timer (13 Dec, night)
+
+**Root cause:** when a question's 120 s deadline passed, the task stopped (TERMINATED), even while the person was still typing a reply.
+
+**Now:**
+- **Typing keeps it open.** The 120 s count only inactivity. The reply box reports typing, paste, IME composition and voice input (`intervention_activity`), and each restarts the window. The client sends at most one signal every 3 s, only while connected. Only the request's own session and user can extend it.
+- **The question waits.** When the window passes, the question stays open as "idle / Waiting for you" for up to 30 more minutes. Any input restarts the window, and a late reply is accepted.
+- **Silence decides nothing.** It is never an approval or a rejection.
+- **After a long absence, the task pauses.** It is resumable from the same step with completed work kept (the existing paused-task resume), and a reply to the old request is refused as expired.
+- **A late approval is checked first.** The browser re-reads the page. If the page or the target element changed, the approved action is not run and it is decided and confirmed again.
+- **Reply card:**
+  - a text area: Enter sends, Shift+Enter adds a new line;
+  - the unsent draft is kept in local storage for 24 h, never for sign-in or captcha requests or code-like text;
+  - a calm "Waiting for you" replaces the red countdown;
+  - the server sends `intervention_updated` events with the new deadline and state.
+- **HITL states are kept separately from task states:** awaiting_user, user_active, idle, response_received, plus the existing answered, timed_out and cancelled.
+- **Website copy updated:** it no longer promises a 120-second timer.
+
+**Tests** (`tests/test_hitl_adaptive.py`, 6 tests):
+- typing for 5 minutes keeps the request active;
+- a reply after 5 minutes of silence is accepted, and the silence counted as neither yes nor no;
+- typing after going idle reopens the window;
+- another session or user cannot extend the window;
+- a long absence never approves;
+- a reply at the exact moment the window ends is accepted exactly once.
+
+**Full suite:** every test passed. One older test had to be updated: it expects the old instant stop, so it now turns the hold off. The browser-reload, network-loss and voice scenarios are covered by the existing re-delivery of pending questions on reconnect. They were not run in a real browser.

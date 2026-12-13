@@ -151,6 +151,12 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 elif event_type == "intervention_response":
                     await _handle_intervention_response(session_id, user_id, payload)
 
+                elif event_type == "intervention_activity":
+                    # The user is typing / pasting / dictating a reply: restart the inactivity window.
+                    await hitl_manager.activity(session_id=session_id, user_id=user_id,
+                                                intervention_id=str(payload.get("intervention_id") or ""),
+                                                kind=str(payload.get("kind") or "typing"))
+
                 elif event_type == "cancel_task":
                     await _handle_cancel_task(session_id, user_id, payload.get("task_id", ""))
 

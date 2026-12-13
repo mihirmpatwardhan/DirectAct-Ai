@@ -15,7 +15,7 @@ import {
 const PILLARS = [
   [MessageSquareText, 'You say it', 'Type or speak a task in plain language. No scripts, no recorded macros, nothing to set up per website.'],
   [Workflow, 'It does it', 'Direct Act reads the live page, decides the next step, acts in your Chrome, and checks the result before moving on.'],
-  [Hand, 'You stay in charge', 'Buying, sending, posting, deleting and sign-ins wait for your answer. Every question shows a 120-second timer.'],
+  [Hand, 'You stay in charge', 'Buying, deleting, posting and sign-ins wait for your answer. A send you asked for just goes out.'],
 ];
 
 const CAPS = [
@@ -200,7 +200,7 @@ export default function Home() {
               index="01"
               eyebrow="A task, step by step"
               title="It works in front of you, then waits for your yes."
-              lead="Every step appears as it happens. When the task reaches something that cannot be undone, like placing an order, Direct Act stops, asks, and starts a 120-second timer."
+              lead="Every step appears as it happens. When the task reaches something that cannot be undone, like placing an order, Direct Act stops and asks, and waits for your answer."
             />
             <Reveal delay={0.15} className="mt-8"><ArrowLink to="/how-it-works">How a task moves through Direct Act</ArrowLink></Reveal>
           </div>

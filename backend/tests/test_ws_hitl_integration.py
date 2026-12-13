@@ -171,6 +171,7 @@ def test_pending_intervention_survives_reconnect(client):
 def test_no_reply_terminates_task_but_not_browser(client, monkeypatch):
     c, token, sid, rec = client
     monkeypatch.setattr(hitl_module.hitl_manager, "timeout_seconds", 1.0)
+    monkeypatch.setattr(hitl_module.hitl_manager, "idle_hold_seconds", 0.0)   # old behaviour: end when the window passes
     with _open(c, token, sid) as ws:
         ws.send_text(json.dumps({"type": "chat_message", "content": RISKY, "target_engine": "web"}))
         req = _until(ws, lambda m: m["type"] == "intervention_requested")

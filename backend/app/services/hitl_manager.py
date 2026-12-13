@@ -42,11 +42,17 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVENTION_TIMEOUT_S = 120.0
 TIMEOUT_TERMINATION_MESSAGE = (
-    "Task paused because no user response was received within 120 seconds. Your progress is saved: reply here "
+    "Task paused because no user response was received for a while. Your progress is saved: reply here "
     "with your answer (or say \"continue\") and I will resume from the same step."
 )
 # How long a reply typed into the chat still counts as the answer to the question the task paused on.
 PAUSED_ANSWER_WINDOW_S = 30 * 60.0
+# The 120 s window is an INACTIVITY threshold. When it passes with no reply, the question is NOT withdrawn and
+# the task does not fail: the request stays open ("awaiting you") for this much longer, and any typing, pasting
+# or voice input in the reply box restarts the window. Silence is never an approval or a rejection.
+IDLE_HOLD_S = 30 * 60.0
+# Activity from the reply box refreshes the window at most this often (typing sends a stream of signals).
+ACTIVITY_MIN_INTERVAL_S = 5.0
 MAX_RESPONSE_LENGTH = 4000
 VALID_CHANNELS = frozenset({"text", "voice"})
 
@@ -175,6 +181,11 @@ class InterventionRequest:
     status: InterventionStatus = InterventionStatus.PENDING
     response: Optional[InterventionResponse] = None
     future: Optional[asyncio.Future] = field(default=None, repr=False)
+    # HITL lifecycle, separate from the task's own state: awaiting_user → user_active (typing) → idle (no input
+    # for the inactivity window; still open) → response_received | cancelled | expired.
+    hitl_state: str = "awaiting_user"
+    last_activity: float = 0.0
+    last_extension_emit: float = 0.0
 
     def to_event_payload(self) -> dict:
         from app.schemas.events import EventType, InterventionRequestedEvent
@@ -193,7 +204,7 @@ class InterventionRequest:
             created_at=self.created_at,
             deadline_at=self.deadline_at,
             details=dict(self.details or {}),
-        ).to_ws_payload()
+        ).to_ws_payload() | {"hitl_state": self.hitl_state}
 
 
 @dataclass
@@ -252,10 +263,13 @@ class HumanInterventionManager:
         clock: Optional[Clock] = None,
         timeout_seconds: float = DEFAULT_INTERVENTION_TIMEOUT_S,
         emitter: Optional[Emitter] = None,
+        idle_hold_seconds: float = 0.0,
     ) -> None:
         self.lifecycle = lifecycle
         self.clock: Clock = clock or SystemClock()
         self.timeout_seconds = float(timeout_seconds)
+        # 0 = the request ends when the inactivity window passes (tests, benchmarks); the app keeps it open.
+        self.idle_hold_seconds = float(idle_hold_seconds)
         self._emitter: Emitter = emitter or _default_emitter
         self._pending: dict[str, InterventionRequest] = {}
         self._resolved: "OrderedDict[str, InterventionRequest]" = OrderedDict()
@@ -368,16 +382,36 @@ class HumanInterventionManager:
         logger.info("HITL %s: waiting ≤%.0fs for task %s (%s)", req.intervention_id[:8],
                     self.timeout_seconds, task_id[:8], kind.value)
 
-        sleeper = asyncio.ensure_future(self.clock.sleep(req.deadline_monotonic - self.clock.now()))
+        req.last_activity = created
         try:
-            await asyncio.wait({req.future, sleeper}, return_when=asyncio.FIRST_COMPLETED)
+            while True:
+                sleeper = asyncio.ensure_future(self.clock.sleep(max(0.0, req.deadline_monotonic - self.clock.now())))
+                try:
+                    await asyncio.wait({req.future, sleeper}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if not sleeper.done():
+                        sleeper.cancel()
+                if req.future.done() or req.status != InterventionStatus.PENDING:
+                    break
+                if self.lifecycle.require(task_id).is_terminal:
+                    break
+                if self.clock.now() < req.deadline_monotonic:
+                    continue                      # the user was typing: the window moved on
+                if req.hitl_state != "idle" and self.idle_hold_seconds > 0:
+                    # Inactive for the window: keep the question open (not failed, not rejected, not approved).
+                    req.hitl_state = "idle"
+                    self._move_deadline(req, self.clock.now() + self.idle_hold_seconds)
+                    self.lifecycle.save_checkpoint(task_id, pending_intervention=req.intervention_id,
+                                                   hitl_state="idle")
+                    await self._emit_update(req, "No reply yet. The request stays open: answer whenever you are "
+                                                 "ready, nothing happens without you.")
+                    continue
+                break
         except asyncio.CancelledError:
             # Task runner cancelled (user cancel / shutdown) while waiting.
             self._finish(req, InterventionStatus.CANCELLED)
             raise
         finally:
-            if not sleeper.done():
-                sleeper.cancel()
             record.pending_intervention_id = None
 
         if req.future.done() and not req.future.cancelled() and req.status == InterventionStatus.ANSWERED:
@@ -431,7 +465,7 @@ class HumanInterventionManager:
             return SubmitResult(SubmitStatus.WRONG_SESSION, "This reply does not belong to the pending request.")
         if req.status != InterventionStatus.PENDING or req.future is None or req.future.done():
             return SubmitResult(SubmitStatus.ALREADY_RESOLVED, "This request was already resolved.")
-        if self.clock.now() >= req.deadline_monotonic:
+        if self.clock.now() >= req.deadline_monotonic and self.idle_hold_seconds <= 0:
             return SubmitResult(SubmitStatus.EXPIRED, "The 120-second response window has passed; the task is "
                                 "paused. Send your answer in the chat to resume.")
         if channel not in VALID_CHANNELS:
@@ -459,9 +493,46 @@ class HumanInterventionManager:
             received_at=self.clock.wall(),
         )
         req.status = InterventionStatus.ANSWERED
+        req.hitl_state = "response_received"
         req.response = response
         req.future.set_result(response)
         return SubmitResult(SubmitStatus.ACCEPTED, "Reply accepted.")
+
+    # ── activity (the user is typing, pasting or dictating a reply) ─────────
+    async def activity(self, *, session_id: str, user_id: str, intervention_id: str, kind: str = "typing") -> bool:
+        """Real input in the reply box restarts the inactivity window. Only the request's own session and user can
+        do this; heartbeats, reconnects and other messages never do. Returns True when the window moved."""
+        req = self._pending.get(intervention_id)
+        if req is None or req.session_id != session_id or req.user_id != user_id \
+                or req.status != InterventionStatus.PENDING:
+            return False
+        if kind not in ("typing", "paste", "voice", "composition", "focus"):
+            return False
+        now = self.clock.now()
+        was_idle = req.hitl_state == "idle"
+        req.last_activity = now
+        req.hitl_state = "user_active"
+        target = now + self.timeout_seconds
+        if target <= req.deadline_monotonic and not was_idle:
+            return False                          # an earlier activity already covers this moment
+        if not was_idle and now - req.last_extension_emit < ACTIVITY_MIN_INTERVAL_S:
+            # move the server-side window now, tell the UI at most every few seconds
+            self._move_deadline(req, max(target, req.deadline_monotonic))
+            return True
+        self._move_deadline(req, max(target, req.deadline_monotonic))
+        req.last_extension_emit = now
+        await self._emit_update(req, "")
+        return True
+
+    def _move_deadline(self, req: InterventionRequest, deadline: float) -> None:
+        req.deadline_at = req.deadline_at + timedelta(seconds=deadline - req.deadline_monotonic)
+        req.deadline_monotonic = deadline
+
+    async def _emit_update(self, req: InterventionRequest, message: str) -> None:
+        await self._emit(req.session_id, {"type": "intervention_updated", "session_id": req.session_id,
+                                          "task_id": req.task_id, "intervention_id": req.intervention_id,
+                                          "hitl_state": req.hitl_state, "deadline_at": req.deadline_at.isoformat(),
+                                          "window_seconds": self.timeout_seconds, "message": message})
 
     # ── internals ────────────────────────────────────────────────────────────
     def _finish(self, req: InterventionRequest, status: InterventionStatus) -> None:
@@ -502,4 +573,4 @@ class HumanInterventionManager:
 
 # Application singletons — the one task registry and the one intervention manager.
 task_lifecycle = TaskLifecycleManager()
-hitl_manager = HumanInterventionManager(task_lifecycle)
+hitl_manager = HumanInterventionManager(task_lifecycle, idle_hold_seconds=IDLE_HOLD_S)

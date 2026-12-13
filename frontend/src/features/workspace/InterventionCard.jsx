@@ -8,7 +8,8 @@ import { interventionMeta } from '../../lib/taskModel.js';
 import { createRecognizer, isSpeechRecognitionSupported } from '../../lib/voice.js';
 import { play as playVoice, stop as stopVoice, useSpeech, isCurrent } from '../../lib/speech.js';
 import { SpeakerButton } from './SpeakerButton.jsx';
-import { sendReply, sendCancelTask } from '../../lib/socket.js';
+import { sendReply, sendCancelTask, sendActivity } from '../../lib/socket.js';
+import { clearDraft, loadDraft, saveDraft } from '../../lib/drafts.js';
 import { cx } from '../../lib/format.js';
 
 const GROUP_ICON = {
@@ -18,11 +19,15 @@ const GROUP_ICON = {
 
 /**
  * One Human-in-the-loop request from the backend: exact message, what is needed,
- * quick replies, text + voice reply, spoken prompt and the server's 120 s deadline.
+ * quick replies, text + voice reply, spoken prompt. The server's 2-minute window is an INACTIVITY window: typing,
+ * pasting or dictating restarts it, and when it passes the request stays open ("waiting for you") — it is never
+ * treated as an approval or a rejection. The unsent reply is kept as a draft (never for sign-in or codes).
  */
 export function InterventionCard({ item }) {
   const announce = useSpeech((s) => s.prefs.enabled && s.prefs.auto_announce);
-  const [text, setText] = useState('');
+  const [text, setTextState] = useState(() => loadDraft(item.intervention_id, item.kind));
+  const setText = (v) => { setTextState(v); saveDraft(item.intervention_id, item.kind, v); };
+  const active = (kind) => sendActivity(item.intervention_id, kind);
   const [listening, setListening] = useState(false);
   const [note, setNote] = useState(null);
   const [left, setLeft] = useState(() => secondsRemaining(item.created_at, item.deadline_at));
@@ -54,7 +59,8 @@ export function InterventionCard({ item }) {
     if (!reply || item.sending) return;
     if (isCurrent(speakKey)) stopVoice();
     sendReply(item.intervention_id, item.task_id, reply, channel);
-    setText('');
+    setTextState('');
+    clearDraft(item.intervention_id);
   };
 
   const listen = () => {
@@ -65,7 +71,7 @@ export function InterventionCard({ item }) {
       (t) => {
         const option = item.options.find((o) => o.toLowerCase() === t.toLowerCase());
         if (option) { send(option, 'voice'); return; }
-        if (item.allow_free_text) { setText(t); setNote(`Heard “${t}”. Press send, or edit it first.`); }
+        if (item.allow_free_text) { setText(t); active('voice'); setNote(`Heard “${t}”. Press send, or edit it first.`); }
         else setNote(`Heard “${t}” — please choose: ${item.options.join(', ')}.`);
       },
       (m) => setNote(m),
@@ -73,12 +79,15 @@ export function InterventionCard({ item }) {
     );
     if (!r) { setNote('Voice replies aren’t supported in this browser. Type instead.'); return; }
     rec.current = r;
+    active('voice');
     setListening(true);
     r.start();
   };
 
-  const urgent = left <= 20;
-  const pct = Math.max(0, Math.min(100, (left / (item.timeout_seconds || 120)) * 100));
+  // No race against the clock: when the window passes the request just waits (the server keeps it open).
+  const idle = item.hitl_state === 'idle' || left <= 0;
+  const urgent = false;
+  const pct = idle ? 100 : Math.max(0, Math.min(100, (left / (item.timeout_seconds || 120)) * 100));
   const quick = item.options.filter((o) => o !== 'Cancel');
   const primary = (o) => ['Approve', 'Continue', 'Done', 'Accept', 'Retry', 'Allow once'].includes(o);
 
@@ -104,10 +113,18 @@ export function InterventionCard({ item }) {
             <h3 id={`iv-${item.intervention_id}`} className="mt-0.5 font-sans text-[16px] font-semibold leading-snug">{item.title}</h3>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <span className={cx('intervention-timer rounded-full px-2.5 py-1 font-mono text-sm tabular-nums', urgent ? 'bg-danger-soft text-danger' : 'bg-amber-soft text-amber')}
-              title="When this reaches zero only this task stops — Chrome stays open" aria-label={`${left} seconds left to reply`}>
-              {formatClock(left)}
-            </span>
+            {idle ? (
+              <span className="intervention-timer rounded-full bg-amber-soft px-2.5 py-1 text-[12px] font-medium text-amber"
+                title="Take your time — this request stays open and nothing happens without you">
+                Waiting for you
+              </span>
+            ) : (
+              <span className="intervention-timer rounded-full bg-amber-soft px-2.5 py-1 font-mono text-sm tabular-nums text-amber"
+                title="Typing keeps this open; when it reaches zero the request simply waits for you"
+                aria-label={`${left} seconds until this is marked as waiting`}>
+                {item.hitl_state === 'user_active' ? 'typing · ' : ''}{formatClock(left)}
+              </span>
+            )}
           </div>
         </div>
 
@@ -130,9 +147,12 @@ export function InterventionCard({ item }) {
         {item.allow_free_text && (
           <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); send(text, 'text'); }}>
             <label htmlFor={`ivr-${item.intervention_id}`} className="sr-only">Your reply</label>
-            <input id={`ivr-${item.intervention_id}`} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000}
-              placeholder="Type your answer…" autoComplete="off"
-              className="h-11 min-w-0 flex-1 rounded-ctl border border-line bg-bg px-3.5 text-[15px] outline-none focus:border-ember" />
+            <textarea id={`ivr-${item.intervention_id}`} value={text} rows={text.length > 80 || text.includes('\n') ? 4 : 1}
+              onChange={(e) => { setText(e.target.value); active('typing'); }}
+              onPaste={() => active('paste')} onCompositionUpdate={() => active('composition')}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text, 'text'); } }}
+              maxLength={4000} placeholder="Type your answer… (Shift+Enter for a new line)" autoComplete="off"
+              className="min-h-11 min-w-0 flex-1 resize-y rounded-ctl border border-line bg-bg px-3.5 py-2.5 text-[15px] leading-snug outline-none focus:border-ember" />
             <button type="submit" disabled={!text.trim() || item.sending} aria-label="Send reply"
               className="grid size-11 shrink-0 place-items-center rounded-ctl bg-ember text-on-ember disabled:opacity-40"><Send size={17} /></button>
           </form>
@@ -152,6 +172,11 @@ export function InterventionCard({ item }) {
             <Square size={12} fill="currentColor" /> Stop task
           </button>
         </div>
+        {idle && !item.feedback && (
+          <p className="mt-2 text-[13px] text-muted" aria-live="polite">
+            {item.notice || 'No rush — this request stays open. Nothing happens without your answer.'}
+          </p>
+        )}
         {(item.feedback || note) && (
           <p className="intervention-feedback mt-2 text-[13px] text-muted" aria-live="polite">{item.feedback || note}</p>
         )}

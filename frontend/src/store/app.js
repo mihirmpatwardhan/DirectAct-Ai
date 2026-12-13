@@ -137,6 +137,9 @@ export const useApp = create((set) => ({
       ...(stage.status === 'running' ? { started_at: stage.timestamp } : { finished_at: stage.timestamp }) };
     return { tasks: { ...st.tasks, [taskId]: { ...prev, stages, stageTotal: stage.total, updated_at: new Date().toISOString() } } };
   }),
+  updateIntervention: (id, patch) => set((st) => (
+    st.interventions[id] ? { interventions: { ...st.interventions, [id]: { ...st.interventions[id], ...patch } } } : {}
+  )),
   setInterventionFeedback: (id, feedback, sending = false) => set((st) => (
     st.interventions[id] ? { interventions: { ...st.interventions, [id]: { ...st.interventions[id], feedback, sending } } } : {}
   )),
