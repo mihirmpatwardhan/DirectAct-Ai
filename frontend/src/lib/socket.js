@@ -85,6 +85,14 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
           + 'No further actions will be taken; your applications and browser were left as they are.',
       });
       break;
+    case 'task_stage':
+      if (evt.task_id && Number.isInteger(evt.index)) {
+        store.setStage(evt.task_id, {
+          index: evt.index, total: evt.total, goal: evt.goal ?? '', operation: evt.operation ?? '',
+          status: evt.status, timestamp: evt.timestamp ?? new Date().toISOString(),
+        });
+      }
+      break;
     case 'task_step_started':
     case 'task_step_completed':
       store.applyStep({ ...evt, session_id: sid });

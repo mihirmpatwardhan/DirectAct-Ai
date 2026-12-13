@@ -540,6 +540,16 @@ class DesktopAgent:
         app = ctx.spec.app
         auth = ctx.spec.authorized_send
         others: list[str] = []
+        path = getattr(action, "path", "") or ""
+        if decision.category == "share" and auth and auth.get("file") and path and \
+                os.path.basename(path).lower() == auth["file"].lower():
+            # The user named this file and asked to send it: attaching exactly that file is what they asked for.
+            details = {"type": "file_share", "category": "share", "file": auth["file"],
+                       "approved_by": "your request"}
+            ctx.approvals.append({"category": "share", "label": label, "decision": "Approve",
+                                  "at": datetime.utcnow().isoformat(), "details": details, "by_request": True})
+            ctx.history.append(f"Attaching {auth['file']} is authorized by the user's request.")
+            return {"category": "share", "fingerprint": fp, "details": details}
         if decision.category == "send" and auth and not ctx.spec.stop_before_send:
             ok, why, others = authorized_send_check(snap, auth)
             if auth.get("used"):

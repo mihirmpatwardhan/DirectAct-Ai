@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AppWindow, Check, FileText, Hand, Paperclip, Square, X } from 'lucide-react';
 import { Pill } from '../../components/ui/Pill.jsx';
-import { isActive, routeMeta, stepPhase, taskPhase } from '../../lib/taskModel.js';
+import { isActive, pipeline, routeMeta, stepPhase, taskPhase } from '../../lib/taskModel.js';
 import { sendCancelTask } from '../../lib/socket.js';
 import { cx, relativeTime } from '../../lib/format.js';
 
@@ -56,6 +56,7 @@ export const TaskTracker = memo(function TaskTracker({ task, compact = false }) 
         <p className="mt-3 rounded-ctl bg-raised px-3 py-2 text-[13px] text-muted">{task.reason}</p>
       )}
 
+      {task.stages?.length > 0 && <Pipeline task={task} compact={compact} />}
       {task.routing && !compact && <RouteDecision routing={task.routing} />}
       {task.plan && !compact && <TaskPlan plan={task.plan} />}
       {task.attachments?.length > 0 && <Attachments items={task.attachments} />}
@@ -96,6 +97,36 @@ export const TaskTracker = memo(function TaskTracker({ task, compact = false }) 
     </div>
   );
 });
+
+/** The planned subtasks and where each one really is (Completed / In progress / Pending / Failed / Blocked). */
+function Pipeline({ task, compact }) {
+  const rows = pipeline(task);
+  const done = rows.filter((r) => r.status === 'completed').length;
+  return (
+    <div className="mt-3 rounded-ctl bg-raised px-3 py-2" aria-label="Execution pipeline">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
+        Pipeline · {done} of {rows.length} done
+      </p>
+      <ol className="mt-1.5 space-y-1">
+        {rows.map((r) => (
+          <li key={r.index} className="flex items-start gap-2 text-[13px]">
+            <span className={cx('mt-0.5 shrink-0 rounded px-1.5 text-[10.5px] font-semibold uppercase',
+              r.status === 'completed' && 'bg-signal/15 text-signal',
+              r.status === 'running' && 'bg-ember/15 text-ember',
+              (r.status === 'failed' || r.status === 'blocked') && 'bg-danger/15 text-danger',
+              (r.status === 'pending' || r.status === 'stopped') && 'bg-surface text-faint')}>
+              {r.label}
+            </span>
+            <span className={cx('min-w-0 flex-1 break-words', r.status === 'pending' && 'text-muted')}>{r.goal}</span>
+            {!compact && (r.finished_at || r.started_at) && (
+              <span className="shrink-0 text-[11px] text-faint">{relativeTime(r.finished_at || r.started_at)}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
 
 /** The mode the task runs in (chosen by the user) and the steps planned inside it. */
 function RouteDecision({ routing }) {
@@ -184,9 +215,6 @@ function TaskPlan({ plan }) {
             </div>
           ))}
         </div>
-      )}
-      {plan.approvals?.length > 0 && (
-        <p className="mt-2 text-[12px] text-faint">I will ask before: {plan.approvals.join('; ')}</p>
       )}
     </details>
   );

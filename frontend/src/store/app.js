@@ -111,16 +111,31 @@ export const useApp = create((set) => ({
   }),
 
   // ── interventions ──
-  addIntervention: (evt) => set((st) => ({
-    interventions: {
+  addIntervention: (evt) => set((st) => {
+    const interventions = {
       ...st.interventions,
       [evt.intervention_id]: { ...evt, received_at: st.interventions[evt.intervention_id]?.received_at ?? Date.now() },
-    },
-  })),
+    };
+    // The task card says exactly what it waits for: an approval, or an answer.
+    const t = evt.task_id && st.tasks[evt.task_id];
+    const tasks = t ? { ...st.tasks, [evt.task_id]: { ...t, waitingKind: evt.kind, updated_at: new Date().toISOString() } } : st.tasks;
+    return { interventions, tasks };
+  }),
   closeIntervention: (id) => set((st) => {
     const interventions = { ...st.interventions };
+    const closed = interventions[id];
     delete interventions[id];
-    return { interventions };
+    const t = closed?.task_id && st.tasks[closed.task_id];
+    const tasks = t ? { ...st.tasks, [closed.task_id]: { ...t, waitingKind: null } } : st.tasks;
+    return { interventions, tasks };
+  }),
+  // A planned subtask changed state (task_stage events from the backend; nothing is inferred here).
+  setStage: (taskId, stage) => set((st) => {
+    const prev = st.tasks[taskId] ?? { task_id: taskId, steps: [], started_at: new Date().toISOString(), state: 'running' };
+    const stages = [...(prev.stages || [])];
+    stages[stage.index] = { ...(stages[stage.index] || {}), ...stage,
+      ...(stage.status === 'running' ? { started_at: stage.timestamp } : { finished_at: stage.timestamp }) };
+    return { tasks: { ...st.tasks, [taskId]: { ...prev, stages, stageTotal: stage.total, updated_at: new Date().toISOString() } } };
   }),
   setInterventionFeedback: (id, feedback, sending = false) => set((st) => (
     st.interventions[id] ? { interventions: { ...st.interventions, [id]: { ...st.interventions[id], feedback, sending } } } : {}

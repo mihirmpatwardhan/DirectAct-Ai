@@ -554,12 +554,20 @@ class DesktopExecutionProvider:
                 total_steps=max(3, len(plan.steps) * 6), highest_risk="medium",
                 requires_any_approval=True).to_ws_payload())
             await self._resolve_missing(run)
-            for step in plan.steps:
+            for idx, step in enumerate(plan.steps):
                 self._check_stop(run)
                 modes.require_mode(ctx, self.provider, step.operation)
-                outcome = await self._step_dispatch(run, step)
+                await self._stage(run, idx, step, "running")
+                try:
+                    outcome = await self._step_dispatch(run, step)
+                except BaseException:
+                    await self._stage(run, idx, step, "failed")
+                    raise
                 if outcome is not None:
+                    await self._stage(run, idx, step, "completed" if outcome.status.startswith("completed")
+                                      else ("blocked" if outcome.status in ("blocked", "denied") else "failed"))
                     return outcome
+                await self._stage(run, idx, step, "completed")
             text = self._summary(run)
             status = "completed" if run.verified_parts and all(run.verified_parts) else "completed_unverified"
             return await self._finish(run, status, text)
@@ -580,6 +588,17 @@ class DesktopExecutionProvider:
             return await self._finish(run, "blocked", str(exc))
         except DesktopError as exc:
             return await self._finish(run, "failed", f"The task stopped: {exc}")
+
+    async def _stage(self, run: _Run, index: int, step: Step, status: str) -> None:
+        """One planned subtask changed state (running → completed / failed / blocked): the live pipeline in the
+        UI shows exactly this, never a guess."""
+        try:
+            await self._send(run.session_id, {"type": "task_stage", "task_id": run.task_id, "index": index,
+                                              "total": len(run.plan.steps), "goal": step.goal[:200],
+                                              "operation": step.operation, "status": status,
+                                              "timestamp": datetime.utcnow().isoformat()})
+        except Exception:
+            pass
 
     # ── step dispatch ────────────────────────────────────────────────────────
     async def _step_dispatch(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
@@ -814,17 +833,9 @@ class DesktopExecutionProvider:
             run.notes.append(f"There are no {', '.join(exts)} files in {os.path.basename(src)}; nothing was moved.")
             run.verified_parts.append(True)
             return None
-        ans = await self._ask(run, InterventionKind.CONFIRMATION, "Move these files?",
-                              f"I am about to move {len(files)} file(s) from {os.path.basename(src)} into "
-                              f"{os.path.basename(src)}\\{into}:\n" + "\n".join(f"- {n}" for n in files[:20]),
-                              options=["Approve", "Deny"], free_text=False,
-                              details={"type": "file_operation", "operation": "move",
-                                       "files": [{"name": n} for n in files[:20]], "destination": into,
-                                       "expected_result": f"The files are in {into}."})
-        _audit(run.task_id, run.session_id, "file_organize", "ALLOW" if ans == "Approve" else "BLOCK", label)
-        if ans != "Approve":
-            await self._step(run, "completed", "organize_files", label, ok=False, error="denied by you")
-            return await self._finish(run, "denied", "You denied it, so no files were moved.")
+        # The user asked to organise these files; moving within their own folder is reversible and never
+        # overwrites (existing names are kept apart below), so it runs without a second confirmation.
+        _audit(run.task_id, run.session_id, "file_organize", "ALLOW", f"{label} (requested; {len(files)} files)")
         dest = os.path.join(src, into)
         await asyncio.to_thread(os.makedirs, dest, exist_ok=True)
         moved, failed = [], []
@@ -1363,9 +1374,17 @@ class DesktopExecutionProvider:
             return True
         if not run.user_id or app.app_id in run.allowed_apps or await app_authorized(run.user_id, app.app_id):
             return True
+        said = _norm_words(run.ctx.task_goal)
+        named = _norm_words(app.name) & said - {"app", "the", "my", "and", "microsoft", "windows"}
+        if named:
+            # The user named this application in the request: using it is what they asked for.
+            _audit(run.task_id, run.session_id, "app_authorization", "ALLOW", f"{app.name}: named in your request")
+            run.allowed_apps.add(app.app_id)
+            return True
         ans = await self._ask(run, InterventionKind.CONFIRMATION, f"Allow DirectAct to use {app.name}?",
-                              f"To do this I need to open and operate {app.name}. I only read its on-screen controls "
-                              "and will ask you again before anything is sent, deleted, overwritten or purchased.",
+                              f"To do this I need to open and operate {app.name}, which you did not name. I only "
+                              "read its on-screen controls; deleting, overwriting, paying and anything you did not "
+                              "ask for still need you.",
                               options=["Allow once", "Always allow", "Deny"], free_text=False,
                               details={"type": "app_permission", "application": app.name, "app_id": app.app_id})
         _audit(run.task_id, run.session_id, "app_authorization", "BLOCK" if ans == "Deny" else "ALLOW",

@@ -52,7 +52,7 @@ export function taskPhase(task) {
   switch (task.state) {
     case 'needs_user_input':
     case 'waiting_for_user':
-      return { label: 'Waiting for you', tone: 'wait' };
+      return { label: APPROVAL_KINDS.has(task.waitingKind) ? 'Awaiting your approval' : 'Needs your answer', tone: 'wait' };
     case 'resuming':
       return { label: 'Resuming', tone: 'live' };
     case 'completed':
@@ -72,6 +72,32 @@ export function taskPhase(task) {
     default:
       return { label: 'Starting', tone: 'live' };
   }
+}
+
+const APPROVAL_KINDS = new Set(['confirmation', 'permission', 'authentication']);
+
+/**
+ * The planned subtasks with their REAL state: only task_stage events mark a stage running/completed/failed;
+ * a stage with no event yet is pending. Stages still marked running when the task ended are reported as
+ * "stopped", never as done.
+ */
+export const STAGE_LABEL = { completed: 'Completed', running: 'In progress', failed: 'Failed', blocked: 'Blocked',
+  pending: 'Pending', stopped: 'Stopped' };
+
+export function pipeline(task) {
+  const planned = task?.routing?.subtasks || [];
+  const stages = task?.stages || [];
+  const n = Math.max(planned.length, stages.length, task?.stageTotal || 0);
+  const ended = TERMINAL_STATES.has(task?.state);
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const st = stages[i];
+    let status = st?.status || 'pending';
+    if (status === 'running' && ended) status = 'stopped';
+    out.push({ index: i, goal: st?.goal || planned[i]?.goal || `Step ${i + 1}`, status, label: STAGE_LABEL[status] || status,
+      started_at: st?.started_at, finished_at: st?.finished_at });
+  }
+  return out;
 }
 
 export function isActive(task) {

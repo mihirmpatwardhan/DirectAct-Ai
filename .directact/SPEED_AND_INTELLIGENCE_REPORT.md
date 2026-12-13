@@ -181,3 +181,31 @@ Calculator, task by task: 22 → 12 window reads, 21 → about 6 window listings
 - It asked no questions, the body went into the body box, and the attachment arrived.
 - B_SEARCH, B_FORM and B_DOWNLOAD: still 2/2 each.
 - Tests: full suite 427 passed. The 2 live-Chrome profile tests depend on the person's open Chrome profiles. One of them failed once and passed on a rerun.
+
+## 8. Seamless execution pass (13 Dec, night)
+
+**Prompts removed** (the user's request already covers them):
+- using an application the user named in the request;
+- organising (moving) files the user asked to organise. Moves stay inside the user's folder and never overwrite.
+- attaching the file the user named when sending it in a chat app.
+
+The send rule from section 7 already covered explicit sends.
+
+**Still asked:**
+- deleting, overwriting a file, payments, passwords and one-time codes, agreements, publishing;
+- an application the user did not name;
+- sending a document's text to the AI model, unless "Always allow" was chosen once;
+- a choice between equally good matches (files, chats).
+
+**Live UI:**
+- Desktop tasks emit `task_stage` events (running → completed / failed / blocked) for every planned subtask.
+- The task card shows a pipeline built only from those events, with Completed / In progress / Pending / Failed / Blocked / Stopped and times.
+- A stage that was still running when the task ended shows as Stopped, never as done.
+- A paused task says "Awaiting your approval" or "Needs your answer", depending on what it waits for.
+- The plan no longer says "I will ask before: send …".
+
+**Measured** (live desktop suite, 1 run):
+- 8/8 tasks passed, with 0 questions asked. Before this pass, Calculator and Chrome asked "Allow DirectAct to use …?".
+- D_CHROME took 94 s in this run, against 7 s earlier: Chrome's window reads were slow (36 s) while the person's own Chrome was open.
+
+**Tests:** backend 427 passed, frontend 36 passed, production build OK.
