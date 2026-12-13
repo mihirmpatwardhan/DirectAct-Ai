@@ -134,11 +134,10 @@ async def test_compose_and_send_uses_prepared_content_and_shows_draft_for_approv
     assert '"Message Body" rich-text' in fill_prompt and "placeholder=Subject" not in fill_prompt  # name IS the placeholder
     fill_step = next(h for h in res.history if "fill 'To recipients'" in h)
     assert fill_step.count("value verified") == 3
-    # one confirmation, showing recipient, subject and body that are really on the page
-    assert [k for k, _, _ in human.asked] == ["confirmation"]
-    msg = human.asked[0][2]
-    assert "dana@sandbox.test" in msg and "Project review moved to Friday 3 PM" in msg and "Hello Dana" in msg
-    assert "cannot be unsent" in msg
+    # the user asked to email dana@sandbox.test and the draft goes only there: their request is the approval,
+    # so no second confirmation is asked
+    assert human.asked == []
+    assert any("Authorized by the user's request" in h for h in res.history)
     sent = state.sent[-1]
     assert sent["to"] == "dana@sandbox.test" and sent["subject"] == "Project review moved to Friday 3 PM"
     assert sent["body"].split() == body.split()          # same text (editors may render blank lines differently)
@@ -244,7 +243,7 @@ async def test_upload_uses_only_the_users_own_files(page, sandbox, tmp_path):
     planner = next(p for p in llm.prompts if p.startswith("You are the planner"))
     assert "AVAILABLE FILES for upload: cv.pdf" in planner
     assert any("not one of the files Direct Act holds for you" in h for h in res.history)
-    assert any("Attached cv.pdf" in h for h in res.history)
+    assert any("Attached cv.pdf" in h for h in res.history)      # a path outside its files is refused
     assert all(k == "confirmation" for k, _, _ in human.asked)
     assert "gives this website a copy" in human.asked[-1][2]
 

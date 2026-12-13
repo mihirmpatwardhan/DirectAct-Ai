@@ -1138,20 +1138,13 @@ class DesktopExecutionProvider:
         msg = plan.message or {}
         chat = step.capability == "messaging" or (bool(msg) and not email)
         if run.file is not None and chat:
-            # Sending a file to someone shares it: the folder must allow sharing, or the user allows it now.
+            # The user named the file and asked to send it: that is their consent to share it. Only locations
+            # DirectAct must never touch (or outside the authorized folders) stop it.
             d = run.policy.check(run.file.path, SHARE)
             if not d.allowed:
-                ans = await self._ask(run, InterventionKind.CONFIRMATION, "Share this file?",
-                                      f"You asked me to send {run.file.name} ({human_size(run.file.size)}) to "
-                                      f"{msg.get('recipient') or 'this chat'} in {app.name}. Its folder is not set up "
-                                      "for sharing files. Allow sending this one file?",
-                                      options=["Allow once", "Deny"], free_text=False,
-                                      details={"type": "data_transfer", "files": [run.file.to_dict()],
-                                               "destination": f"{app.name}: {msg.get('recipient', '')}"})
-                _audit(run.task_id, run.session_id, "file_share_consent", "ALLOW" if ans == "Allow once" else "BLOCK",
-                       f"{run.file.name} → {app.name}")
-                if ans != "Allow once":
-                    return await self._finish(run, "denied", f"You denied it, so {run.file.name} was not sent.")
+                return await self._finish(run, "blocked", f"I can't send {run.file.name}: {d.reason}.")
+            _audit(run.task_id, run.session_id, "file_share_by_request", "ALLOW",
+                   f"{run.file.name} → {app.name}: {msg.get('recipient', '')}")
         if run.file is not None:
             op = SHARE if email else READ
             if chat:
@@ -1212,6 +1205,12 @@ class DesktopExecutionProvider:
                     "address/search bar and press Enter, wait for the page to load, read the results, click links "
                     "by their visible names, and finish with done only when the page that answers the goal is "
                     "open (its title or text shows it).")
+        if email and not plan.stop_before_send:
+            # The user asked to send this e-mail to an address they gave: that is the approval for the one send,
+            # as long as the draft goes only to addresses they gave (checked on screen before Send).
+            given = re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", run.ctx.task_goal or "")
+            if given:
+                authorized_send = {"recipient": plan.recipient, "email": True, "addresses": given, "text": ""}
         if email:
             goal = (f"In {app.name}, create a new email to {plan.recipient}" +
                     (f" with the subject and message prepared below, attach the file {run.file.name}" if run.file

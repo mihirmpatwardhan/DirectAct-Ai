@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import functools
 import os
 import re
 import shutil
@@ -139,14 +140,28 @@ def _real(path: str) -> str:
     return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(path))))
 
 
+def _within_real(child: str, parent: str) -> bool:
+    child, parent = os.path.normcase(child), os.path.normcase(parent)
+    return child == parent or child.startswith(parent.rstrip("\\/") + os.sep)
+
+
 def _within(child: str, parent: str) -> bool:
     child, parent = _real(child), _real(parent)
     return child == parent or child.startswith(parent.rstrip("\\/") + os.sep)
 
 
+@functools.lru_cache(maxsize=8)
+def _real_cached(path: str) -> str:
+    return _real(path)
+
+
 def is_sensitive(path: str) -> Optional[str]:
     """Why a path is off-limits, or None."""
-    real = _real(path)
+    return _sensitive_real(_real(path))
+
+
+def _sensitive_real(real: str) -> Optional[str]:
+    """is_sensitive for a path that is already resolved (no links): string checks only, no disk access."""
     low = real.lower().replace("/", "\\")
     for part in _SENSITIVE_PARTS:
         if part in low + "\\":
@@ -155,10 +170,10 @@ def is_sensitive(path: str) -> Optional[str]:
     for pat in _SENSITIVE_NAMES:
         if fnmatch.fnmatch(base, pat):
             return "it may contain passwords, keys or tokens"
-    if _within(real, _BACKEND_DIR):
+    if _within_real(low, _real_cached(_BACKEND_DIR)):
         return "it is part of DirectAct's own backend (configuration and secrets)"
     win = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
-    if win and _within(real, win):
+    if win and _within_real(low, _real_cached(win)):
         return "it is inside the Windows system folder"
     return None
 
@@ -246,23 +261,38 @@ class FileSystemProvider:
         out: list[FileInfo] = []
         scanned = 0
         for grant in self.policy.readable_roots:
-            root_depth = grant.path.rstrip("\\/").count(os.sep)
-            for dirpath, dirnames, filenames in os.walk(grant.path, followlinks=False):
+            # Walk from the resolved root without following links: every path below it is then already
+            # resolved, so the off-limits check is a string check (a disk lookup per file made searches slow).
+            root = os.path.realpath(grant.path)
+            if is_sensitive(root):
+                continue
+            root_depth = root.rstrip("\\/").count(os.sep)
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
                 if dirpath.count(os.sep) - root_depth >= self.MAX_DEPTH:
                     dirnames[:] = []
-                dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS and not d.startswith(".")
-                               and not is_sensitive(os.path.join(dirpath, d))]
+                kept = []
+                for d in dirnames:
+                    full = os.path.join(dirpath, d)
+                    if d.lower() in _SKIP_DIRS or d.startswith(".") or os.path.islink(full) or \
+                            (hasattr(os.path, "isjunction") and os.path.isjunction(full)) or _sensitive_real(full):
+                        continue
+                    kept.append(d)
+                dirnames[:] = kept
                 for fn in filenames:
                     scanned += 1
                     if scanned > self.MAX_SCAN:
                         break
-                    path = os.path.join(dirpath, fn)
                     ext = os.path.splitext(fn)[1].lower()
                     if exts and ext not in exts:
                         continue
                     if criteria.name_exact and fn.lower() != criteria.name_exact.lower():
                         continue
-                    if fn.startswith("~$") or is_sensitive(path) or os.path.islink(path):
+                    if fn.startswith("~$"):
+                        continue
+                    path = os.path.join(dirpath, fn)
+                    if kws and _keyword_score(fn, os.path.relpath(dirpath, root), kws)[0] <= 0:
+                        continue
+                    if _sensitive_real(path) or os.path.islink(path) or is_sensitive(path):
                         continue
                     try:
                         st = os.stat(path)
@@ -276,7 +306,7 @@ class FileSystemProvider:
                         continue
                     if criteria.max_size is not None and st.st_size > criteria.max_size:
                         continue
-                    score, matched = _keyword_score(fn, os.path.relpath(dirpath, grant.path), kws)
+                    score, matched = _keyword_score(fn, os.path.relpath(dirpath, root), kws)
                     if kws and score <= 0:
                         continue
                     out.append(FileInfo(path=path, name=fn, ext=ext, size=st.st_size, modified=st.st_mtime,

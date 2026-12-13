@@ -69,13 +69,21 @@ MAIL = f"""<title>Inbox - Sandbox Mail</title>{_STYLE}
   <div><input id=to aria-label='To recipients' autocomplete=off></div>
   <div><input id=subj name=subjectbox placeholder='Subject'></div>
   <div id=body contenteditable=true role=textbox aria-multiline=true aria-label='Message Body'></div>
+  <div id=attached></div>
+  <input type=file id=filepick style='display:none'>
+  <button id=attach aria-label='Attach files' type=button>&#128206;</button>
   <button id=send>Send</button> <span id=status role=status></span>
 </section>
 <script>
 document.getElementById('compose-btn').onclick = () => document.getElementById('composer').classList.remove('hidden');
+document.getElementById('attach').onclick = () => document.getElementById('filepick').click();
+document.getElementById('filepick').onchange = (e) => {{
+  const f = e.target.files[0]; if (!f) return;
+  document.getElementById('attached').innerText = f.name + ' (' + Math.round(f.size / 1024) + ' KB)'; }};
 document.getElementById('send').onclick = async () => {{
   const msg = {{to: document.getElementById('to').value, subject: document.getElementById('subj').value,
-               body: document.getElementById('body').innerText}};
+               body: document.getElementById('body').innerText,
+               attachment: (document.getElementById('filepick').files[0] || {{}}).name || ''}};
   if (!msg.to.includes('@')) {{ document.getElementById('status').innerText = 'Please enter a valid recipient.'; return; }}
   await fetch('/api/mail', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify(msg)}});
   document.getElementById('composer').classList.add('hidden');

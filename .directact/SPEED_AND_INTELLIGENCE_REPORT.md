@@ -156,3 +156,28 @@ Calculator, task by task: 22 → 12 window reads, 21 → about 6 window listings
   - an Excel monthly-sheet task (still not completed, as reported earlier);
   - the WhatsApp translated message (test 6). The earlier WhatsApp send reached Saurabh Joshi twice; the single-send fix is committed, but the next live send waits for the person to choose the message text.
 - **Medians come from 2 runs per task,** so single slow model calls move them. The per-environment means and the model-call and read counts are the more stable comparison.
+
+## 7. Follow-up (13 Dec, evening): act on the request, find files by name, no double confirmation
+
+**Root causes, from the Gmail task log** ("email OOPS COMPLETE NOTES - Shivansh Vasu to saurabhpvt123@…"):
+- **Asked for a file path:** Browser mode could attach only files DirectAct had downloaded itself. It had no search of the PC, so it asked for a path, and even a typed path was refused ("not one of the files Direct Act holds for you").
+- **Message body typed into Subject:** page element IDs (e187 …) were renumbered on every page read. After Gmail re-rendered the To field, a planned ID pointed at the Subject box.
+- **"Attach files" had no visible change:** it was clicked as a plain button, which opens the Windows file window outside the browser.
+- **The PDF sent to WhatsApp crashed with "database is locked":** the chat handler held a database write open for the whole task (fixed in `3d64403`).
+
+**Changes:**
+- **Browser uploads.** The planner names the file as the user did. DirectAct searches the authorized folders, picks the match (asking only if several are equally good or none matches), and sets it through the page's file input or the chooser the Attach button opens. It then checks that the page shows the file.
+- **Stable element IDs.** An element keeps its ID while it stays on the page. Multi-line text into a one-line box is refused, with a hint to use the message editor.
+- **The request is the approval** (Browser and Desktop):
+  - An explicit send/reply/forward/share or submit/register/apply in the user's own words (English, Hindi, Marathi) authorizes that one action, once per task.
+  - This holds only if every e-mail address it goes to is one the user gave.
+  - A file the user named counts as consent to attach it.
+  - "Draft", "don't send" and similar requests authorize nothing.
+  - Purchases, payments, deletions, account or security changes, agreements and publishing always ask.
+- **File search 30 s → about 3 s.** On a search over the standard folders here (about 27,000 files), the off-limits check had resolved the full path on disk for every file. It is now a string check on already-resolved paths, run only for files that match.
+
+**Measured:**
+- New sandbox task B_ATTACH ("email the file named … to …" with a PDF on the Desktop): 2/2 passed, 12.1–13.7 s.
+- It asked no questions, the body went into the body box, and the attachment arrived.
+- B_SEARCH, B_FORM and B_DOWNLOAD: still 2/2 each.
+- Tests: full suite 427 passed. The 2 live-Chrome profile tests depend on the person's open Chrome profiles. One of them failed once and passed on a rerun.

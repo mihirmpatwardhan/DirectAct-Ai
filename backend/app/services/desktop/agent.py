@@ -544,8 +544,6 @@ class DesktopAgent:
             ok, why, others = authorized_send_check(snap, auth)
             if auth.get("used"):
                 ok, why = False, "the requested message was already sent once in this task; a second send needs you"
-            if auth.get("file"):
-                ok, why = False, f"a file ({auth['file']}) is being sent: you confirm what leaves this PC"
             auth["baseline"] = await self._message_count(snap, auth.get("text") or auth.get("file", ""))
             if ok:
                 details = {"type": "message_send", "category": "send", "action": label,
@@ -986,8 +984,22 @@ def authorized_send_check(snap: UISnapshot, auth: dict) -> tuple[bool, str, list
     text, who = auth.get("text") or "", auth.get("recipient") or ""
     want = " ".join(_tokens(text))
     boxes = [e for e in snap.elements if e.role in _EDITABLE and not e.is_password and (e.value or "").strip()]
+    if auth.get("email"):
+        # An e-mail the user asked to send: every address in the draft's fields is one the user gave.
+        shown = " ".join([*(e.value or "" for e in boxes), *(e.name for e in snap.elements)])
+        found = {a.lower() for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", shown)}
+        allowed = {a.lower() for a in auth.get("addresses", [])}
+        if not allowed or not (found & allowed):
+            return False, "the draft does not visibly show the address you gave", []
+        typed = {a.lower() for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+                                               " ".join(e.value or "" for e in boxes))}
+        if typed - allowed:
+            return False, "the draft has an address you did not give: " + ", ".join(sorted(typed - allowed)), []
+        return True, "the recipient is the address you gave", []
     in_box = [e for e in boxes if " ".join(_tokens(e.value or "")) == want]
-    if not want or not in_box:
+    if auth.get("file") and not want:
+        in_box = [None]          # a file with no message: nothing to compare in the message box
+    if not want and not auth.get("file") or not in_box:
         return False, "the message box does not contain exactly the requested text", []
     if not who or not _names_in(snap, who):
         return False, f"the open conversation is not visibly {who or 'the requested recipient'}", []

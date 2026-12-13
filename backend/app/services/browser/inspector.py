@@ -74,7 +74,9 @@ _SNAPSHOT_JS = r"""
   const richText = (el) => el.isContentEditable && !['INPUT','TEXTAREA'].includes(el.tagName);
   // A rich-text editor nested inside another editable element is the same field.
   const nestedEditable = (el) => richText(el) && el.parentElement && el.parentElement.isContentEditable;
-  document.querySelectorAll(`[${REF}]`).forEach(el => el.removeAttribute(REF));
+  // Refs are STABLE across readings: an element keeps its ref while it stays on the page, so a ref the planner
+  // saw earlier can never silently point at a different element after the page re-renders.
+  const previous = Array.from(document.querySelectorAll(`[${REF}]`));
   // ── 1. Candidates: semantic controls, plus generic "looks clickable" elements (cursor:pointer)
   //       that many sites use for autocomplete suggestions, seat maps, result cards, date cells …
   const vw = innerWidth, vh = innerHeight;
@@ -127,11 +129,19 @@ _SNAPSHOT_JS = r"""
   const chosen = all.slice(0, maxElements);
   chosen.sort((a, b) => (a.el === b.el) ? 0 : (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   const out = [];
-  let n = 0;
+  const keep = new Set(chosen.map(c => c.el));
+  previous.forEach(el => { if (!keep.has(el)) el.removeAttribute(REF); });
+  const used = new Set();
+  let seq = window.__directactRefSeq || 0;
+  for (const { el } of chosen) {
+    const old = el.getAttribute(REF);
+    const m = /^e(\d+)$/.exec(old || '');
+    if (m && !used.has(old)) { used.add(old); seq = Math.max(seq, +m[1]); } else if (old) el.removeAttribute(REF);
+  }
   for (const { el, p, clickable } of chosen) {
     const fileInput = isFile(el);
-    const ref = 'e' + (++n);
-    el.setAttribute(REF, ref);
+    let ref = el.getAttribute(REF);
+    if (!ref) { ref = 'e' + (++seq); el.setAttribute(REF, ref); }
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' :
       tag === 'textarea' ? 'textbox' : tag === 'input' ? (['checkbox','radio'].includes(el.type) ? el.type :
@@ -243,6 +253,7 @@ _SNAPSHOT_JS = r"""
   const consent = /(we use cookies|cookie (settings|preferences|policy|consent)|accept (all )?cookies|manage (cookie|consent)|your privacy choices|consent to (our|the) use)/.test(lower);
   // Certificate / Safe Browsing interstitials only. A plain load failure ("This site can't be reached",
   // DNS/connection errors) is also a chrome-error: page but is a navigation failure the agent recovers from.
+  window.__directactRefSeq = seq;
   const secWarn = /(your connection is not private|privacy error|deceptive site ahead|dangerous site|err_cert|err_ssl|security risk ahead|unsafe site)/.test(lower);
   return {
     url: location.href, title: document.title, text: composed,

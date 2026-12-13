@@ -213,7 +213,7 @@ When the actions right after this one are already certain from the CURRENT page 
 {"reason":"…","action":"click","ref":"e12","target":"the element's visible name, copied from the list"}
 {"reason":"…","action":"type","ref":"e7","text":"…","submit":false}
 {"reason":"fill several fields at once (never submits)","action":"fill_form","fields":[{"ref":"e7","value":"text"},{"ref":"e9","option":"visible option"},{"ref":"e4","checked":true}]}
-{"reason":"…","action":"upload","ref":"e11","file":"<one of the AVAILABLE FILES>"}
+{"reason":"…","action":"upload","ref":"<the file input, or the Attach/Upload button>","file":"<one of the AVAILABLE FILES, or the name of a file on the user's PC as the user said it — Direct Act finds it in their authorized folders; never ask the user for a path>"}
 {"reason":"…","action":"select","ref":"e9","option":"<visible option text>"}
 {"reason":"…","action":"check","ref":"e4","checked":true}
 {"reason":"…","action":"press","key":"Enter|Tab|Escape|ArrowDown|ArrowUp|PageDown|PageUp|Space"}
@@ -411,14 +411,14 @@ class BrowserActionExecutor:
         return loc
 
     async def execute(self, action: Any, page: Any, tabs: Optional[list[Any]] = None,
-                      owner: Optional[tuple] = None, intended_hosts=()) -> ActionResult:
+                      owner: Optional[tuple] = None, intended_hosts=(), local_files=()) -> ActionResult:
         try:
             if action.action == "read_document":
                 return await self._read_document(action, page, frozenset(intended_hosts))
             if action.action == "download":
                 return await self._download(action, page, owner)
             if action.action == "upload":
-                return await self._upload(action, page, owner)
+                return await self._upload(action, page, owner, frozenset(local_files))
             return await self._execute(action, page, tabs or [])
         except ActionError:
             raise
@@ -471,21 +471,49 @@ class BrowserActionExecutor:
         except Exception as exc:
             return "FAILED: " + str(exc).splitlines()[0][:160]
 
-    async def _upload(self, action: Any, page: Any, owner: Optional[tuple]) -> ActionResult:
-        path = resolve_user_file(owner, action.file, self.artifact_root)
+    async def _upload(self, action: Any, page: Any, owner: Optional[tuple], local_files=frozenset()) -> ActionResult:
+        import os
+        # A local file the agent found for this task in the user's authorized folders (exact path), or a file
+        # Direct Act holds for the user (its own downloads).
+        path = action.file if action.file in local_files and os.path.isfile(action.file) else \
+            resolve_user_file(owner, action.file, self.artifact_root)
         if path is None:
             raise ActionError(ActionErrorKind.INVALID_TARGET,
-                              f"'{action.file}' is not one of the files Direct Act holds for you")
+                              f"'{action.file}' was not found in your authorized folders")
         loc = await self._require(page, action.ref)
-        if (await loc.evaluate("el => (el.type || '').toLowerCase()")) != "file":
-            async with page.expect_file_chooser(timeout=self.timeout_ms) as fc:
-                await loc.click(timeout=self.timeout_ms)
-            chooser = await fc.value
-            await chooser.set_files(path)
-        else:
+        if (await loc.evaluate("el => (el.type || '').toLowerCase()")) == "file":
             await loc.set_input_files(path, timeout=self.timeout_ms)
-        import os
-        return ActionResult(detail=f"Attached {os.path.basename(path)}", page=page)
+        else:
+            # An "Attach"/"Upload" button: the page opens a file chooser; it is answered here, so no native
+            # dialog is left open on the desktop.
+            try:
+                async with page.expect_file_chooser(timeout=8000) as fc:
+                    await loc.click(timeout=self.timeout_ms)
+                chooser = await fc.value
+            except Exception:
+                inputs = page.locator("input[type=file]")
+                if await inputs.count() == 0:
+                    raise ActionError(ActionErrorKind.INVALID_TARGET,
+                                      "clicking this element did not open a file chooser; choose the page's "
+                                      "Attach/Upload control (often a paper-clip or '+' button)")
+                await inputs.last.set_input_files(path, timeout=self.timeout_ms)
+                chooser = None
+            if chooser is not None:
+                await chooser.set_files(path)
+        name = os.path.basename(path)
+        stem = os.path.splitext(name)[0]
+        seen = False
+        for _ in range(20):           # proof: the page shows the file (name or stem) after attaching
+            try:
+                body = await page.evaluate("() => document.body ? document.body.innerText : ''")
+            except Exception:
+                body = ""
+            if name.lower() in body.lower() or stem.lower() in body.lower():
+                seen = True
+                break
+            await asyncio.sleep(0.5)
+        return ActionResult(detail=f"Attached {name}" + ("; the page shows it" if seen else
+                                                         " (the page does not show its name yet)"), page=page)
 
     async def _read_document(self, action: Any, page: Any, intended_hosts=frozenset()) -> ActionResult:
         from app.services.browser.documents import DocumentError, MAX_DOCUMENT_BYTES, extract_document_async
@@ -770,6 +798,12 @@ async def _enter_text(loc: Any, text: str, timeout: int) -> str:
                                         "color", "file", "checkbox", "radio", "password")
     single_line = (info.get("tag") == "input" or info.get("role") in ("combobox", "searchbox")) \
         and not info.get("rich") and info.get("tag") != "textarea" and not native_typed
+    if single_line and "\n" in text.strip() and info.get("tag") == "input":
+        # A one-line box (subject, title, name, search …) cannot hold a multi-line message: the text belongs in
+        # the multi-line editor (message body). Refuse instead of silently putting the body in the wrong field.
+        raise ActionError(ActionErrorKind.INVALID_TARGET,
+                          "this is a single-line field, but the text has several lines; put multi-line text "
+                          "(a message body) into the multi-line text area or editor")
     keyed = single_line and len(text) <= 120 and "\n" not in text
     if not keyed:
         await loc.fill(text, timeout=timeout)

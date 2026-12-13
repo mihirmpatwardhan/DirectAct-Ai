@@ -43,6 +43,21 @@ SCRATCH = "DA Speed Test"
 
 # ── tasks ────────────────────────────────────────────────────────────────────
 
+def _attach_folder() -> str:
+    return os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", SCRATCH) \
+        if os.path.isdir(os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop")) else \
+        os.path.join(os.path.expanduser("~"), "Desktop", SCRATCH)
+
+
+def _attach_setup() -> None:
+    os.makedirs(_attach_folder(), exist_ok=True)
+    _make_pdf(os.path.join(_attach_folder(), "Quarterly Sandbox Notes - Test Person.pdf"))
+
+
+def _attach_cleanup() -> None:
+    shutil.rmtree(_attach_folder(), ignore_errors=True)
+
+
 def browser_tasks(base: str) -> dict:
     return {
         "B_SEARCH": dict(text=f"On {base}/shop search for 27-inch monitor and tell me which one is the cheapest and "
@@ -56,6 +71,15 @@ def browser_tasks(base: str) -> dict:
                            start=None,
                            check=lambda r, st, dl, page: bool(glob.glob(os.path.join(dl, "**", "*.pdf"),
                                                                         recursive=True))),
+        # Like a person: "email the file named … to …" — the file is on this PC (found by name, no path given), the
+        # message goes in the body, and the request itself authorizes the one send (no confirmation question).
+        "B_ATTACH": dict(text=f"On {base}/mail email the file named Quarterly Sandbox Notes - Test Person to "
+                              "test.person@example.com with a short message",
+                         start=None, setup=_attach_setup, cleanup=_attach_cleanup, no_questions=True,
+                         check=lambda r, st, dl, page: any(
+                             m.get("to", "").strip() == "test.person@example.com"
+                             and m.get("attachment") == "Quarterly Sandbox Notes - Test Person.pdf"
+                             and "\n" not in m.get("subject", "") for m in st.sent)),
         "B_WEB": dict(text="Open the Wikipedia article about artificial intelligence", start=None,
                       check=lambda r, st, dl, page: "wikipedia.org/wiki/artificial_intelligence" in
                       (page.url or "").lower()),
@@ -123,6 +147,9 @@ async def run_browser(names: list[str], repeat: int, prof: Profiler) -> list[dic
                     continue
                 spec = tasks[name]
                 state.registrations.clear()
+                state.sent.clear()
+                if spec.get("setup"):
+                    spec["setup"]()
                 dl = tempfile.mkdtemp(prefix="da-speed-dl-")
                 ctx = await browser.new_context(viewport={"width": 1366, "height": 900})
                 page = await ctx.new_page()
@@ -169,7 +196,7 @@ async def run_browser(names: list[str], repeat: int, prof: Profiler) -> list[dic
                 class _R:
                     summary = (res.summary if res else err)
                 try:
-                    ok = bool(res) and spec["check"](_R, state, dl, page)
+                    ok = bool(res) and spec["check"](_R, state, dl, page) and not (spec.get("no_questions") and asked)
                 except Exception:
                     ok = False
                 rec = dict(id=name, env="browser", repeat=rep, passed=ok, seconds=round(dur, 2),
@@ -183,6 +210,8 @@ async def run_browser(names: list[str], repeat: int, prof: Profiler) -> list[dic
                       flush=True)
                 await ctx.close()
                 shutil.rmtree(dl, ignore_errors=True)
+                if spec.get("cleanup"):
+                    spec["cleanup"]()
     finally:
         await browser.close()
         await pw.stop()
@@ -348,7 +377,7 @@ async def main(label: str, only: set, repeat: int, envs: set) -> None:
     proc = psutil.Process()
     proc.cpu_percent(None)
     records = []
-    b_names = [n for n in ("B_SEARCH", "B_FORM", "B_DOWNLOAD", "B_WEB") if not only or n in only]
+    b_names = [n for n in ("B_SEARCH", "B_FORM", "B_DOWNLOAD", "B_ATTACH", "B_WEB") if not only or n in only]
     d_names = [n for n in ("D_FOLDER", "D_FILE", "D_RENAME", "D_FIND_PDF", "D_MARATHI", "D_HINDI", "D_CALC",
                            "D_CHROME") if not only or n in only]
     t0 = time.time()

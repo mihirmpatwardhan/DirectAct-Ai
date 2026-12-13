@@ -173,3 +173,88 @@ def test_a_file_opened_in_the_tab_gets_a_proper_name():
 def test_done_accepts_evidence_text(raw):
     assert d_parse(raw).evidence_text == ["Display is 100"]
     assert b_parse(raw).evidence_text == ["Display is 100"]
+
+
+# ── request-authorized actions, stable refs, single-line fields, fast file search ──────────────────────────
+
+def test_send_authorized_only_by_the_users_words_and_addresses():
+    from types import SimpleNamespace as NS
+    from app.services.browser.agent import BrowserAgent
+    from app.services.browser.action_policy import PolicyDecision, PolicyLevel
+    agent = BrowserAgent.__new__(BrowserAgent)
+    el = NS(ref="e9", attrs={"in_dialog": True}, name="Send")
+    to = NS(ref="e2", attrs={"in_dialog": True, "value": "sam@example.com"}, name="To")
+    snap = NS(elements=[el, to], element=lambda r: {"e9": el, "e2": to}.get(r))
+    action = NS(action="click", ref="e9")
+    send = PolicyDecision(PolicyLevel.CONFIRM, "send", "send")
+
+    def ctx(instruction, used=()):
+        return NS(instruction=instruction, clarifications=[], request_used=set(used), completed=[],
+                  local_files={}, brief=NS(provided={}, deliverable="action"))
+    assert agent._authorized_by_request(ctx("email the notes to sam@example.com"), action, snap, send)
+    assert agent._authorized_by_request(ctx("sam@example.com la notes pathav"), action, snap, send)
+    # an address the user never gave → ask
+    assert not agent._authorized_by_request(ctx("email the notes to bob@example.com"), action, snap, send)
+    # no request to send → ask
+    assert not agent._authorized_by_request(ctx("open my drafts for sam@example.com"), action, snap, send)
+    # a draft / "don't send" request authorizes nothing
+    assert not agent._authorized_by_request(ctx("draft an email to sam@example.com"), action, snap, send)
+    assert not agent._authorized_by_request(ctx("check the mail from sam@example.com"), action, snap, send)
+    # once per task
+    assert not agent._authorized_by_request(ctx("email it to sam@example.com", used={"send"}), action, snap, send)
+    # purchases / deletions are never authorized by the request
+    for cat in ("purchase", "delete", "account", "publish", "money", "agreement"):
+        assert not agent._authorized_by_request(ctx("send and buy it sam@example.com"), action, snap,
+                                                PolicyDecision(PolicyLevel.CONFIRM, cat, cat))
+
+
+def test_desktop_email_send_check_needs_the_given_address():
+    from types import SimpleNamespace as NS
+    from app.services.desktop.agent import authorized_send_check
+    box = NS(role="Edit", is_password=False, value="sam@example.com", name="To")
+    snap = NS(elements=[box])
+    assert authorized_send_check(snap, {"email": True, "addresses": ["sam@example.com"]})[0]
+    other = NS(role="Edit", is_password=False, value="bob@example.com", name="Cc")
+    assert not authorized_send_check(NS(elements=[box, other]), {"email": True, "addresses": ["sam@example.com"]})[0]
+
+
+def test_file_search_skips_sensitive_files_and_finds_by_name(tmp_path):
+    from app.services.desktop.files import FileAccessPolicy, FileSystemProvider, FolderPermission, SearchCriteria
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "OOPS Notes - Test.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "id_rsa").write_text("x")
+    p = FileSystemProvider(FileAccessPolicy([FolderPermission(path=str(tmp_path), read=True)]))
+    c = p.choose(SearchCriteria(keywords=["oops", "notes", "test"]))
+    assert c.file is not None and c.file.name == "OOPS Notes - Test.pdf"
+    assert not p.search(SearchCriteria(keywords=["id_rsa"]))
+
+
+def test_browser_refs_stay_stable_and_multiline_text_never_goes_in_a_one_line_box():
+    import asyncio
+    from playwright.async_api import async_playwright
+    from app.services.browser.inspector import inspect_page
+    from app.services.browser.actions import ActionError, _enter_text
+    from app.services.browser_session import ChromeLauncher
+
+    async def go():
+        pw = await async_playwright().start()
+        b = await pw.chromium.launch(executable_path=ChromeLauncher().find_executable(), headless=True)
+        try:
+            page = await b.new_page()
+            await page.set_content("<input id=to aria-label=To><input id=subj aria-label=Subject>"
+                                   "<div contenteditable=true role=textbox aria-label='Message Body'></div>")
+            s1 = await inspect_page(page)
+            subj1 = next(e.ref for e in s1.elements if e.name == "Subject")
+            await page.evaluate("document.body.insertAdjacentHTML('afterbegin', '<button>New chip</button>')")
+            s2 = await inspect_page(page)
+            assert next(e.ref for e in s2.elements if e.name == "Subject") == subj1
+            assert next(e.ref for e in s2.elements if e.name == "New chip") not in {e.ref for e in s1.elements}
+            try:
+                await _enter_text(page.locator("#subj"), "Hi,\n\nPlease find the notes.", 5000)
+                raise AssertionError("multi-line text went into a one-line box")
+            except ActionError:
+                pass
+        finally:
+            await b.close()
+            await pw.stop()
+    asyncio.run(go())

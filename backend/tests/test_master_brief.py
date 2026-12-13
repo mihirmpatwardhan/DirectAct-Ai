@@ -112,7 +112,7 @@ async def test_edit_on_draft_revises_then_sends_once(page, sandbox):
         lambda p: {"action": "done", "summary": "Sent"},
     ], brief=[EMAIL_BRIEF], verify=lambda p: "Message sent to dana@sandbox.test" in p)
     res, human, _ = await run(page, llm, ["Make the subject shorter: Review moved", "Approve"],
-                              start_url=url + "/mail", instruction="email dana@sandbox.test that the review moved")
+                              start_url=url + "/mail", instruction="draft an email to dana@sandbox.test that the review moved")
     assert res.success, res.history
     assert [k for k, _, _ in human.asked] == ["confirmation", "confirmation"]
     assert "Review moved" in human.asked[1][2]
@@ -133,7 +133,7 @@ async def test_edit_button_asks_what_to_change(page, sandbox):
         lambda p: {"action": "done", "summary": "Stopped before sending as asked"},
     ], brief=[{}], verify=lambda p: True)
     res, human, _ = await run(page, llm, ["Edit", "Actually, don't send it"], start_url=url + "/mail",
-                              instruction="email dana@sandbox.test hello")
+                              instruction="draft an email to dana@sandbox.test saying hello")
     assert [t for _, t, _ in human.asked] == ["Confirm this action", "What should I change?"]
     assert len(state.sent) == before
     assert any("Actually, don't send it" in h for h in res.history)
