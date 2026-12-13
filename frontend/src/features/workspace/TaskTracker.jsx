@@ -97,17 +97,17 @@ export const TaskTracker = memo(function TaskTracker({ task, compact = false }) 
   );
 });
 
-/** Why this environment was chosen, and the alternatives that were considered. */
+/** The mode the task runs in (chosen by the user) and the steps planned inside it. */
 function RouteDecision({ routing }) {
   return (
     <details className="mt-3 rounded-ctl bg-raised px-3 py-2 text-[13px]" open={routing.blocked}>
       <summary className="cursor-pointer select-none font-medium">
-        Route: {routeMeta(routing.route).label}{routing.blocked ? ' — can’t run yet' : ''}
+        Mode: {routeMeta(routing.route).label}{routing.blocked ? ' — can’t run yet' : ''}
       </summary>
       <p className="mt-2 text-muted">{routing.blocked ? routing.limitation : routing.reason}</p>
       {routing.subtasks?.length > 0 && (
         <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-muted">
-          {routing.subtasks.map((s, i) => <li key={i}>{routeMeta(s.environment).label}: {s.goal}</li>)}
+          {routing.subtasks.map((s, i) => <li key={i}>{s.goal}</li>)}
         </ol>
       )}
       {routing.candidates?.length > 1 && (

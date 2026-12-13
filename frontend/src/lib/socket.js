@@ -53,7 +53,7 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
     case 'task_route':
       // How the request will be done: chosen environment, the alternatives considered and why.
       store.upsertTask(evt.task_id, {
-        session_id: sid, route: evt.route,
+        session_id: sid, route: evt.route, executionMode: evt.execution_mode || undefined,
         routing: {
           route: evt.route, reason: evt.reason ?? '', blocked: !!evt.blocked, limitation: evt.limitation ?? '',
           candidates: Array.isArray(evt.candidates) ? evt.candidates : [],
@@ -64,9 +64,17 @@ export function handleEvent(evt, sid, store = useApp.getState()) {
     case 'task_progress':
       if (evt.task_id && evt.environment === 'desktop') {
         store.upsertTask(evt.task_id, {
+          executionMode: 'desktop',
           app: evt.app || undefined, window: evt.window || undefined,
           accessibility: evt.accessibility || undefined,
           attachments: Array.isArray(evt.attachments) ? evt.attachments : undefined,
+          desktop: {
+            phase: evt.phase || undefined, action: evt.current_action || undefined, result: evt.action_result || undefined,
+            controls: typeof evt.controls === 'number' ? evt.controls : undefined,
+            dialogs: Array.isArray(evt.dialogs) ? evt.dialogs : undefined,
+            step: evt.step, budget: evt.budget, error: evt.error || null,
+            lastOk: evt.last_successful_action || undefined,
+          },
         });
       }
       break;
@@ -200,8 +208,9 @@ class SessionSocket {
 
 export const socket = new SessionSocket();
 
-export const sendChat = (sid, content, { targetEngine, resumeTaskId } = {}) =>
-  socket.send({ type: 'chat_message', content, target_engine: targetEngine, ...(resumeTaskId ? { resume_task_id: resumeTaskId } : {}) }, sid);
+/** Send a task. executionMode is 'browser' or 'desktop' — the backend runs it only in that environment. */
+export const sendChat = (sid, content, { executionMode, resumeTaskId } = {}) =>
+  socket.send({ type: 'chat_message', content, execution_mode: executionMode, ...(resumeTaskId ? { resume_task_id: resumeTaskId } : {}) }, sid);
 
 export const sendReply = (interventionId, taskId, text, channel) => {
   useApp.getState().setInterventionFeedback(interventionId, 'Sending…', true);

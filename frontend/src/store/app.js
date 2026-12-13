@@ -8,6 +8,10 @@ import { cleanAssistantText } from '../lib/format.js';
 
 const THEME_KEY = 'directact_theme';
 const SESSION_KEY = 'directact_active_session';
+const MODE_KEY = 'directact_execution_mode';
+
+/** The two execution environments. The user chooses; the backend enforces it. */
+export const EXECUTION_MODES = ['browser', 'desktop'];
 
 const readLocal = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const writeLocal = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* ignore */ } };
@@ -37,6 +41,7 @@ export const useApp = create((set) => ({
   // Preferences / UI
   themePref: readLocal(THEME_KEY, 'system'),
   composerDraft: '',
+  executionMode: EXECUTION_MODES.includes(readLocal(MODE_KEY, 'browser')) ? readLocal(MODE_KEY, 'browser') : 'browser',
   livePanelOpen: false,
 
   // ── conversations ──
@@ -133,6 +138,11 @@ export const useApp = create((set) => ({
     set({ themePref: pref });
   },
   setComposerDraft: (composerDraft) => set({ composerDraft }),
+  setExecutionMode: (mode) => {
+    if (!EXECUTION_MODES.includes(mode)) return;
+    writeLocal(MODE_KEY, mode);
+    set({ executionMode: mode });
+  },
   setLivePanelOpen: (livePanelOpen) => set({ livePanelOpen }),
   resetLive: () => set({ tasks: {}, taskOrder: [], interventions: {}, viewport: null, viewportHistory: [] }),
 }));

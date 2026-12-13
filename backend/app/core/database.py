@@ -71,6 +71,22 @@ def _apply_compatibility_migrations(connection) -> None:
         connection.execute(text("ALTER TABLE browser_tasks ADD COLUMN environment VARCHAR(16) DEFAULT 'browser'"))
     if "apps" not in task_columns:
         connection.execute(text("ALTER TABLE browser_tasks ADD COLUMN apps JSON"))
+    migrate_all = "execution_mode" not in task_columns
+    if migrate_all:   # two-mode model: browser | desktop
+        connection.execute(text("ALTER TABLE browser_tasks ADD COLUMN execution_mode VARCHAR(16) DEFAULT 'browser'"))
+    # Migrate tasks from the old auto/file/hybrid routing: local file, desktop and hybrid work was desktop work.
+    # The UPDATEs run only when a row needs them, so a normal start never takes the database write lock.
+    stale = ("execution_mode IS NULL OR execution_mode NOT IN ('browser', 'desktop') "
+             "OR environment IS NULL OR environment NOT IN ('browser', 'desktop')")
+    if migrate_all or connection.execute(text(f"SELECT 1 FROM browser_tasks WHERE {stale} LIMIT 1")).first():
+        connection.execute(text(
+            "UPDATE browser_tasks SET execution_mode = CASE WHEN environment IN ('desktop', 'file', 'hybrid') "
+            "THEN 'desktop' ELSE 'browser' END WHERE " + ("1 = 1" if migrate_all else
+                                                           "execution_mode IS NULL OR execution_mode NOT IN "
+                                                           "('browser', 'desktop') OR environment IN ('file', 'hybrid')")))
+        connection.execute(text(
+            "UPDATE browser_tasks SET environment = execution_mode WHERE environment IS NULL OR "
+            "environment NOT IN ('browser', 'desktop')"))
 
     _ensure_memory_fts(connection)
 

@@ -33,6 +33,8 @@ def _lifecycle_observer(event: str, record, data: dict) -> None:
     elif event == "checkpoint":
         clean = {k: v for k, v in data.items() if k != "pending_intervention"}
         if clean:
+            if clean.get("execution_mode"):
+                memory_recorder.submit(memory_service.set_execution_mode(record.task_id, clean["execution_mode"]))
             memory_recorder.submit(memory_service.save_checkpoint(record.task_id, record.user_id, clean))
             if "step" in clean:
                 memory_recorder.submit(memory_service.add_event(

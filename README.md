@@ -1,29 +1,45 @@
 # DirectAct-AI 
 
 **Define. Direct. Done.** — an AI agent that does tasks for you from natural-language instructions in
-**Google Chrome**, in **desktop applications on your Windows PC** and with **files in folders you authorize** —
-or in several of them in one task. It decides how a task can be done, plans one step at a time from the live
+**Google Chrome** (Browser mode) or in **desktop applications and authorized folders on your Windows PC**
+(Desktop mode). You choose the mode; DirectAct understands the task, plans one step at a time from the live
 page or window, asks you whenever it cannot continue safely (text **and** voice, strict 120-second reply window),
 and always asks before anything is sent, deleted, purchased, published or shared.
 
 > Example: *"Find my test report PDF, open the practice email application, prepare an email, attach the report
 > and ask me before sending."* Engineering history, requirements and reports live in [`.directact/`](.directact/);
-> the desktop/universal design is in [`.directact/DESKTOP_AUTOMATION_REPORT.md`](.directact/DESKTOP_AUTOMATION_REPORT.md).
+> the desktop failure analysis and benchmark are in [`.directact/DESKTOP_FAILURE_REPORT.md`](.directact/DESKTOP_FAILURE_REPORT.md)
+> and [`.directact/DESKTOP_BENCHMARK_REPORT.md`](.directact/DESKTOP_BENCHMARK_REPORT.md).
+
+## Execution modes
+
+There are exactly two modes. You choose one with **[BROWSER] [DESKTOP]** under the message box, and the backend
+enforces it. DirectAct never switches modes on its own.
+
+| | Browser mode | Desktop mode |
+|---|---|---|
+| Works in | The selected, connected Chrome only | Windows applications (UI Automation) and authorized folders |
+| Never | Launches a desktop application | Opens a browser (not even for a .pdf whose default app is Chrome) |
+| Files | Uploading a file to a website stays in Browser mode | Find, search, open, read, save, export, attach, organize, verify |
+
+- Every task, checkpoint and action carries `execution_mode` (stored on the task in the database; older
+  `web/auto/file/hybrid` tasks were migrated to `browser`/`desktop`). Resume and subtasks keep the original mode.
+- `BrowserExecutionProvider` (`web_engine.run_task`) and `DesktopExecutionProvider` (`desktop_mode.py`, plus the
+  `DesktopAgent`) are the only execution providers. Each calls `execution_mode.require_mode()` first. A call from a
+  task of the other mode is rejected and written to the audit log; there is no hidden cross-mode routing.
+- If a request needs the other mode (for example "open Notepad" in Browser mode, or "go to wikipedia.org" in
+  Desktop mode), nothing runs: DirectAct explains why and asks you to switch.
+
 
 ## What it does
 
-- **Universal routing** — every request is understood (objective, entities, missing information), the PC is
-  inspected (desktop automation on/off, authorized folders, installed and running applications, file
-  associations) and a route is chosen deterministically: **browser**, **desktop application**, **local files** or
-  **hybrid**. Rejected alternatives and their reasons are shown in the task timeline. Plain browser requests skip
-  this layer entirely.
-- **Desktop applications (Windows)** — a generic engine over Windows UI Automation: discovers applications at
+- **Desktop mode (Windows)** — a generic engine over Windows UI Automation: discovers applications at
   run time (no app lists or app-specific scripts), reads each window's accessibility tree, the AI proposes one
   typed action at a time (click, fill form, type, select, attach file, use the file dialog, read, verify…), the
   backend validates it against a deterministic policy, acts on the *semantic* control (never guessed screen
   coordinates), observes and verifies. Includes a bundled offline **practice email app** for safe demos.
-- **Local files** — search authorized folders by name, type, date and size; read PDF/DOCX/XLSX/PPTX/TXT/CSV; open
-  in the default app; attach through an application's own file picker (attachment verified in the window); copy,
+- **Files in Desktop mode** — search authorized folders by name, type, date and size; read PDF/DOCX/XLSX/PPTX/TXT/CSV; open
+  in an installed application (never the browser); organize; attach through an application's own file picker (attachment verified in the window); copy,
   move, delete to the Recycle Bin — each folder has separate read / write / delete / share permissions.
 - **Dynamic browser automation** — inspects the page (DOM + ARIA roles/accessible names), the AI
   planner picks one typed action at a time (navigate, click, type, select, check, press, scroll, read,
@@ -45,9 +61,11 @@ and always asks before anything is sent, deleted, purchased, published or shared
 ```
 React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) ──► FastAPI
                                                           │
-   ExecutionOrchestrator → universal routing (cues → environment discovery → AI intent → route planner)
-        ├─ desktop | file | hybrid → UniversalTaskRunner → files layer / DesktopAgent (UI Automation) / browser
-        └─ browser | query → HybridTaskRouter (web | query) → MalwareGuard (policy + audit) → BrowserAgent
+   ExecutionOrchestrator — execution_mode chosen by the user (browser | desktop), checked by execution_mode.py
+        ├─ desktop → DesktopExecutionProvider (desktop_mode.py): understand → inspect PC → plan → files layer /
+        │            DesktopAgent (UI Automation: observe → decide → policy → approve → act → verify)
+        └─ browser → HybridTaskRouter (web | query) → MalwareGuard (policy + audit) → BrowserAgent
+           (a request that needs the other mode → "switch to Desktop/Browser" reply, nothing runs)
                                                           │
    TaskLifecycleManager (state machine) ◄──► HumanInterventionManager (120 s server-side timer)
                                                           │
@@ -70,8 +88,8 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
 | `hitl_manager.py` | Human Intervention Manager (validation, stale/duplicate rejection, 120 s timeout) |
 | `security_guard.py`, `audit_log.py` | Deterministic request guard + hash-chained audit log |
 | `orchestrator.py`, `task_router.py`, `llm_service.py` | Pipeline, routing, Claude/Gemini/OpenAI providers |
-| `universal/routing.py` | Universal intent understanding (AI, validated; rule fallback) + deterministic route planner |
-| `universal/runner.py` | Runs a route plan: files → desktop app → browser, missing-info questions, app authorization, consent, outcome |
+| `execution_mode.py` | The two modes, `ExecutionContext`, provider isolation (`require_mode`), wrong-mode detection |
+| `desktop_mode.py` | Desktop execution provider: intent understanding, PC inspection, plan, file operations, app choice, outcome |
 | `desktop/base.py`, `desktop/uia_windows.py` | Platform adapter interface + Windows UI Automation adapter (macOS/Linux: not implemented) |
 | `desktop/discovery.py` | Capability registry: installed apps (Start menu), file associations, running windows, restricted tools |
 | `desktop/actions.py`, `desktop/policy.py` | Typed desktop action vocabulary + deterministic desktop policy (ALLOW / CONFIRM / USER_ONLY / DENY) |
@@ -84,8 +102,10 @@ Frontend (`frontend/src`, React + JavaScript/JSX + Tailwind CSS 4 + Motion — n
 Human-in-the-loop card with 120 s countdown and voice), `features/history`, `features/documents` (PDF
 preview, extracted pages, find, "ask about it"), `features/browser` (Chrome profiles, connect/quit),
 `features/settings` (account, theme, **Desktop & files**: enable, authorized folders with read/write/delete/share,
-discovered and allowed applications, emergency stop; voice, memory retention). The composer has **Auto** routing
-plus an advanced Browser / Desktop / Files selector; the timeline shows the chosen route, the application and
+discovered and allowed applications, emergency stop; voice, memory retention). The composer has exactly two
+modes, **BROWSER** and **DESKTOP** (remembered, locked while a task runs). The live panel shows the browser's
+connection, profile, session and current page, or the desktop's application, active window, controls read, status,
+current action and progress; a red **Stop** button cancels the running task. The timeline shows the application and
 window in use, files found and attachments confirmed in the window; approval cards show the real draft. `lib/socket.js` is the single WebSocket
 client; `lib/api.js` the REST client. Design system: `.directact/FRONTEND_DESIGN_SYSTEM.md`.
 
@@ -118,7 +138,7 @@ Chrome** → sign in to your sites once in that Chrome window → type an instru
 
 ### Desktop applications and files (Windows)
 
-1. **Settings → Desktop & files** → turn on **Desktop automation** (only possible when Windows UI Automation works
+1. Choose **DESKTOP** under the message box. **Settings → Desktop & files** → turn on **Desktop automation** (only possible when Windows UI Automation works
    on this PC; `pywinauto`, `comtypes` and `pywin32` come from `requirements.txt`).
 2. **Add a folder** (for example `C:\Users\you\Documents`). New folders are read-only; turn on Write, Delete or
    Share per folder. Drives, your whole user folder, system/program/app-data folders, browser profiles and secret
@@ -128,7 +148,13 @@ Chrome** → sign in to your sites once in that Chrome window → type an instru
    invents an email address), lets you pick between equally matching files, asks once before using an application
    (Allow once / Always allow / Deny), and shows an approval card with the recipient, subject, message, attachment
    name and size and the application before it presses Send. Deny keeps the draft and sends nothing.
-4. The red **Stop** button (top bar during desktop tasks, and in Settings) is the emergency stop.
+4. The red **Stop** button (top bar while any task runs, and in Settings) stops the task; in Desktop mode it is also
+   the emergency stop, which refuses every further desktop action.
+
+Desktop mode also asks before saving over an existing file, never types unless the task's own document is the
+active window (a restored or already-open document of yours is never typed into), and only reports success after
+checking the real outcome (for a save: the file exists at the expected path, was written during the task and
+contains what was entered).
 
 The **practice email app** (`backend/app/services/desktop/practice_apps/practice_mail.ps1`) is a small offline
 Windows Forms mail client: "Send" only writes a JSON file to `~/.directact-ai/practice-outbox/<user>/`. Use it to
@@ -203,12 +229,22 @@ Findings, threat model, tests and residual risks: `.directact/security/`. After 
 ```powershell
 cd backend;  python -m pytest -q                 # set RUN_FULL_120S_TEST=1 to include the real 120 s test
 cd backend;  python -m pytest -q -m desktop      # only the real Windows desktop E2E (practice email app)
+cd backend;  python -m benchmarks.desktop.run --label mine   # desktop benchmark on real apps (see below)
 cd frontend; npm test; npm run build
 ```
 Real-Chrome tests run automatically when Google Chrome is installed and are skipped otherwise. The desktop E2E
 (`tests/test_desktop_practice_e2e.py`) drives the real practice app, its real Open-file dialog and Windows UI
 Automation with a scripted planner instead of a live AI model; it never sends real email. It is skipped on
-non-Windows machines.
+non-Windows machines. `tests/test_execution_modes.py` covers mode isolation in both directions, file operations
+in Desktop mode, browser uploads staying in Browser mode, the mode surviving checkpoints, migration and resume,
+approval that cannot be bypassed, stale elements, wrong-window typing, no false success and emergency stop.
+
+**Desktop benchmark** (`backend/benchmarks/desktop/`): 15 tasks on real applications (Notepad, File Explorer,
+Word, Excel, the practice mail app, plus two blocked-action checks). A deterministic planner stands in for the
+AI model, so the numbers measure the execution engine and never call a paid API. The harness works in a temporary
+folder, refuses keystrokes into your own open documents and closes only the documents it created. Results are
+written to `.directact/benchmarks/desktop-<label>.json`; the before/after comparison is in
+[`.directact/DESKTOP_BENCHMARK_REPORT.md`](.directact/DESKTOP_BENCHMARK_REPORT.md).
 
 ## Limitations (honest)
 
@@ -216,6 +252,8 @@ non-Windows machines.
   implemented; the platform interface is ready for them.
 - Applications that expose no accessibility information (some games, custom-drawn or remote-desktop windows)
   cannot be operated: DirectAct says so and asks you to do that step. There is no screen-coordinate or OCR fallback.
+- With no non-browser PDF reader installed, "open the PDF in a reader" cannot be done in Desktop mode (it never
+  opens Chrome); DirectAct reads the PDF through the file layer and reports the task as not verified.
 - Real email clients differ: the generic engine handles standard controls and the standard Windows file dialog;
   apps with unusual attachment flows may need you to help once (the agent asks instead of guessing).
 - Scanned (image-only) documents have no extractable text (no OCR).

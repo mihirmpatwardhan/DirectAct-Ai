@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -35,9 +36,9 @@ from typing import Any, Awaitable, Callable, Optional
 from app.services.browser.progress import ProgressMonitor
 from app.services.desktop.actions import action_label, parse_action
 from app.services.desktop.base import AppInfo, DesktopError, DesktopErrorKind, UISnapshot, norm
-from app.services.desktop.executor import DesktopExecutor, DesktopRunState, find_field
+from app.services.desktop.executor import ExecResult, DesktopExecutor, DesktopRunState, find_field
 from app.services.desktop.files import FileAccessPolicy
-from app.services.desktop.policy import Level, classify, is_restricted_app
+from app.services.desktop.policy import Level, classify, is_restricted_app, redact_secrets
 from app.services.hitl_manager import HumanInterventionManager, InterventionKind, TaskTerminated
 from app.services.task_lifecycle import TaskLifecycleManager, TaskState
 
@@ -62,7 +63,12 @@ class DesktopTaskSpec:
     success_criteria: list[str] = field(default_factory=list)
     launch_args: list[str] = field(default_factory=list)  # practice apps only (outbox folder)
     stop_before_send: bool = False                        # user asked for a draft only
-    step_offset: int = 0                                  # timeline index offset inside a hybrid task
+    step_offset: int = 0                                  # timeline index offset in the task's timeline
+    folders: list = field(default_factory=list)           # authorized folders [{"label","path","read","write",…}]
+    work_folder: str = ""                                 # where new files are saved
+    open_file: str = ""                                   # file/folder the task works on: opened in the app itself
+    new_document: bool = False                            # the task creates a new document
+    objective: str = ""
 
 
 @dataclass
@@ -122,6 +128,8 @@ class DesktopAgent:
     # ── public ───────────────────────────────────────────────────────────────
     async def run(self, *, task_id: str, session_id: str, user_id: str, spec: DesktopTaskSpec,
                   files: FileAccessPolicy) -> DesktopResult:
+        from app.services.execution_mode import DESKTOP, require_mode
+        require_mode(task_id, DESKTOP, "desktop application control")   # never inside a Browser-mode task
         state = DesktopRunState(cancelled=lambda: self.is_stopped(task_id) or self._terminal(task_id))
         ctx = _Ctx(task_id=task_id, session_id=session_id, user_id=user_id, spec=spec, state=state, files=files,
                    budget=self.max_steps)
@@ -150,8 +158,18 @@ class DesktopAgent:
         self._status(ctx, "launching", label)
         t0 = time.perf_counter()
         try:
-            res = await self.executor.launch_or_focus(app, ctx.state, extra_args=spec.launch_args)
+            if spec.open_file:
+                # Open the task's own file/folder in this application (never via the default handler).
+                res = await self.executor.open_in_app(app, spec.open_file, ctx.state)
+            else:
+                res = await self.executor.launch_or_focus(app, ctx.state, extra_args=spec.launch_args)
+                if spec.new_document:
+                    # Applications restore the user's previous documents: work in a new one instead.
+                    res2 = await self.executor.new_document(app, ctx.state)
+                    res = ExecResult(f"{res.detail}; {res2.detail}", window=res2.window, verified=res2.verified)
         except DesktopError as exc:
+            if exc.kind == DesktopErrorKind.CANCELLED:
+                raise
             await self._emit_step(ctx, "task_step_completed", "launch_app", label, ok=False, error=str(exc))
             return self._result(ctx, False, f"I could not open {app.name}: {exc}", "failed")
         ctx.history.append(f"Step 0: {res.detail}")
@@ -261,6 +279,10 @@ class DesktopAgent:
         spec = ctx.spec
         prepared = "\n".join(f"- {k}: {v}" for k, v in spec.prepared.items() if v) or "(none)"
         files = "\n".join(f"- {p}" for p in spec.files) or "(none)"
+        folders = "\n".join(f"- {f.get('label') or ''}: {f['path']} (" + ", ".join(k for k in ("read", "write")
+                                                                              if f.get(k)) + ")"
+                            for f in spec.folders) or "(none)"
+        doc = ctx.state.document
         attached = ", ".join(a["name"] for a in ctx.state.attachments) or "none yet"
         crit = "\n".join(f"- {c}" for c in spec.success_criteria) or "- the goal is visibly achieved"
         parent_line = f"PARENT WINDOW (inactive while this one is open): \"{parent.window.title}\"\n" if parent else ""
@@ -271,6 +293,9 @@ class DesktopAgent:
             f"APPLICATION: {spec.app.name if spec.app else '?'}\n"
             f"PREPARED CONTENT (use exactly this text):\n{prepared}\n"
             f"FILES THE TASK USES (already authorized):\n{files}\n"
+            f"AUTHORIZED FOLDERS (the only places to open or save files):\n{folders}\n"
+            f"SAVE NEW FILES IN: {spec.work_folder or '(no writable folder is authorized)'}\n"
+            f"TASK DOCUMENT: {doc or '(none yet)'} (type only into this document; never into another one)\n"
             f"ATTACHMENTS VERIFIED IN THE WINDOW: {attached}\n"
             f"SUCCESS CRITERIA:\n{crit}\n"
             f"{'The user wants a DRAFT ONLY: do not press Send; finish with done when the draft is ready.' if spec.stop_before_send else ''}\n"
@@ -493,6 +518,29 @@ class DesktopAgent:
             elif kind == "evidence":
                 if not any(e.startswith(arg + ":") for e in ctx.evidence):
                     missing.append(f"no on-screen confirmation that the {arg} happened")
+            elif kind in ("file_saved", "file_modified"):
+                # Checked on disk, not on screen: the file must exist and have been written during this task.
+                path = arg
+                try:
+                    st = os.stat(path)
+                    fresh = st.st_mtime >= ctx.state.started_at - 2 and st.st_size > 0
+                except OSError:
+                    fresh = False
+                lost = _content_missing(path, ctx.state.typed) if fresh else []
+                if not fresh:
+                    missing.append(f"{os.path.basename(path)} was not saved" + (" with the changes"
+                                                                               if kind == "file_modified" else ""))
+                elif lost:
+                    missing.append(f"{os.path.basename(path)} is saved but does not contain what was entered "
+                                   f"(missing: {', '.join(repr(x[:30]) for x in lost[:3])})")
+                else:
+                    ev = f"{kind}: {os.path.basename(path)} is on disk ({st.st_size} bytes, written just now)"
+                    if ev not in ctx.evidence:
+                        ctx.evidence.append(ev)
+            elif kind == "window_shows":
+                title = ctx.state.window.title if ctx.state.window else ""
+                if not norm(arg) in norm(title):
+                    missing.append(f"the window does not show {arg}")
         return not missing, missing
 
     async def _verify_done(self, ctx: _Ctx, summary: str, snap: UISnapshot,
@@ -600,8 +648,11 @@ class DesktopAgent:
               "attachments": [{"name": a["name"], "size_label": a.get("size_label"), "verified": a.get("verified")}
                               for a in ctx.state.attachments]}
         if snap is not None:
-            st["window"] = snap.window.title[:160]
+            st["window"] = redact_secrets(snap.window.title)[:160]
             st["accessibility"] = snap.accessibility_quality()
+            st["controls"] = len(snap.elements)
+            st["dialogs"] = [redact_secrets(d.title or d.class_name)[:80] for d in snap.dialogs][:3]
+        st["execution_mode"] = "desktop"
         if current:
             st["current_action"] = current[:200]
         if result:
@@ -698,8 +749,28 @@ def _line_with(text: str, needle: str) -> str:
     return needle
 
 
+def _content_missing(path: str, typed: list) -> list:
+    """Entered text that is not in the saved file (read back from disk). Unknown formats are not judged."""
+    if not typed:
+        return []
+    try:
+        from app.services.desktop.files import TEXT_TYPES, _office_text
+        ext = os.path.splitext(path)[1].lower()
+        if ext in TEXT_TYPES:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                body = f.read(400000)
+        elif ext in (".docx", ".xlsx", ".pptx"):
+            body = _office_text(path, ext, 400000)
+        else:
+            return []
+    except Exception:
+        return []
+    hay = norm(body)
+    return [t for t in typed if t.strip() and norm(t.strip())[:60] not in hay]
+
+
 def _fence(text: str) -> str:
-    clean = re.sub(r"</?\s*untrusted[^>]*>", "[removed tag]", text or "", flags=re.I)
+    clean = re.sub(r"</?\s*untrusted[^>]*>", "[removed tag]", redact_secrets(text or ""), flags=re.I)
     return f"<untrusted_window>\n{clean}\n</untrusted_window>"
 
 

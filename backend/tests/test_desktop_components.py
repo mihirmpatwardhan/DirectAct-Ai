@@ -1,6 +1,6 @@
-"""Unit tests for the universal (desktop / file / hybrid) layer. No real applications are driven here:
-these run on every platform, with temp folders and fake adapters. The real-app E2E is
-tests/test_desktop_practice_e2e.py (marker: desktop)."""
+"""Unit tests for the desktop components (files, policy, actions, executor helpers, runtime, REST).
+No real applications are driven here: these run on every platform, with temp folders and fake data.
+Real-app runs: tests/test_desktop_practice_e2e.py (marker: desktop) and benchmarks/desktop."""
 from __future__ import annotations
 
 import os
@@ -16,11 +16,7 @@ from app.services.desktop.files import (
     is_sensitive, keywords_from, validate_grant_path,
 )
 from app.services.desktop.policy import Level, classify, is_restricted_app
-from app.services.universal import routing
-from app.services.universal.routing import Environment, Intent, Subtask, intent_from_model, plan_route
 
-
-# ── helpers ───────────────────────────────────────────────────────────────────
 
 def snap(title: str, *elements: UIElement, focused: str | None = None) -> UISnapshot:
     return UISnapshot(snapshot_id="s1", window=WindowInfo(handle=1, title=title, process_id=1),
@@ -31,97 +27,7 @@ def el(ref, role, name="", **kw) -> UIElement:
     return UIElement(ref=ref, role=role, name=name, **kw)
 
 
-def env(enabled=True, available=True, folders=1, apps=()):
-    return Environment(desktop_enabled=enabled, desktop_available=available, desktop_reason="no adapter",
-                       folders=[{"label": "Docs", "path": "x", "read": True, "share": True}] * folders,
-                       apps=list(apps), llm_ready=False)
-
-
 MAIL = AppInfo(app_id="start:mail", name="Mail", capabilities=["email", "protocol:mailto"])
-
-
-# ── routing ───────────────────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("text", [
-    "Find my test report PDF and email it to my professor",
-    "Open the latest invoice in Downloads",
-    "open notepad and write a shopping list",
-    "attach the report to an email",
-    r"summarise C:\Users\me\Documents\notes.txt",
-    "delete the old photos in my folder",
-])
-def test_local_cues_detected(text):
-    assert routing.has_local_cues(text)
-
-
-@pytest.mark.parametrize("text", [
-    "Search Google for the weather in Pune",
-    "Open youtube.com and play lo-fi music",
-    "What is the capital of France?",
-    "Go to amazon.in and find a USB-C cable under 500 rupees",
-])
-def test_browser_and_questions_skip_universal_layer(text):
-    assert not routing.has_local_cues(text)
-
-
-def test_rules_understanding_email_with_attachment_asks_for_address():
-    intent = routing.understand_with_rules("Find my test report PDF and email it to my professor")
-    assert intent.route == "hybrid"
-    assert [s.environment for s in intent.subtasks] == ["file", "desktop"]
-    assert intent.subtasks[1].capability == "email"
-    assert intent.file.extensions == [".pdf"]
-    assert "report" in intent.file.keywords
-    assert any(m["field"] == "recipient" for m in intent.missing)        # never invents an address
-    assert intent.recipient_is_address is False
-
-
-def test_rules_understanding_keeps_given_address_and_draft_only():
-    intent = routing.understand_with_rules("Email my resume to hr@example.com, draft only")
-    assert intent.recipient == "hr@example.com" and intent.recipient_is_address
-    assert not intent.missing
-    assert intent.stop_before_send
-
-
-def test_model_intent_is_validated():
-    with pytest.raises(ValueError):
-        intent_from_model({"route": "shell"}, "x")
-    raw = {"route": "hybrid", "recipient": "Prof. Rao", "subtasks": [
-        {"environment": "file", "operation": "find", "goal": "find"},
-        {"environment": "desktop", "operation": "operate_app", "goal": "mail", "capability": "email"},
-        {"environment": "powershell", "operation": "run", "goal": "rm -rf"}],
-        "file": {"description": "report", "extensions": ["pdf"]}, "missing_information": []}
-    intent = intent_from_model(raw, "send the report to Prof. Rao")
-    assert [s.environment for s in intent.subtasks] == ["file", "desktop"]   # unknown environment dropped
-    assert intent.file.extensions == [".pdf"]
-    # The backend, not the model, decides that a real address is missing.
-    assert any(m["field"] == "recipient" for m in intent.missing)
-
-
-def test_route_blocked_when_desktop_disabled_explains_why():
-    intent = routing.understand_with_rules("Open my latest invoice PDF")
-    plan = plan_route(intent, env(enabled=False))
-    assert plan.blocked and "turned off" in plan.limitation
-
-
-def test_route_blocked_without_folders():
-    intent = routing.understand_with_rules("Open my latest invoice PDF")
-    plan = plan_route(intent, env(folders=0))
-    assert plan.blocked and "no folders" in plan.limitation
-
-
-def test_route_prefers_desktop_for_local_attachment_over_webmail():
-    intent = routing.understand_with_rules("Find my test report PDF and email it to a@b.co using the mail app")
-    plan = plan_route(intent, env(apps=[MAIL]))
-    assert plan.route == "hybrid" and not plan.blocked
-    alt = next(c for c in plan.candidates if c.route == "browser")
-    assert "cannot attach" in alt.why
-    assert plan.candidates[0].score > alt.score
-
-
-def test_route_candidates_are_explained_in_event():
-    intent = routing.understand_with_rules("Open my latest invoice PDF")
-    ev = plan_route(intent, env()).to_event()
-    assert ev["route"] in ("hybrid", "desktop", "file") and ev["candidates"] and ev["subtasks"]
 
 
 # ── files ─────────────────────────────────────────────────────────────────────
@@ -304,33 +210,6 @@ def test_emergency_stop_marks_only_that_users_tasks():
         runtime.unregister_task("t-b")
 
 
-# ── orchestrator integration (no app driven) ─────────────────────────────────
-
-async def test_orchestrator_keeps_browser_requests_on_browser_path(monkeypatch):
-    from app.services.orchestrator import orchestrator
-    called = []
-
-    async def boom(*a, **k):
-        called.append(1)
-        raise AssertionError("environment discovery must not run for browser requests")
-    monkeypatch.setattr(routing, "discover_environment", boom)
-    assert await orchestrator._universal_plan("Search Google for cricket scores", None, "u1") is None
-    assert not called
-
-
-async def test_orchestrator_plans_local_file_task_with_desktop_disabled(monkeypatch):
-    from app.core import database
-    from app.services.orchestrator import orchestrator
-    await database.init_db()
-
-    async def avail():
-        return True, "ok"
-    monkeypatch.setattr("app.services.desktop.runtime.desktop_available", avail)
-    from app.services.llm_service import llm_service
-    monkeypatch.setattr(type(llm_service), "is_configured", property(lambda self: False))   # never call a live model
-    plan = await orchestrator._universal_plan("Open my latest invoice PDF", None, "user-no-desktop")
-    assert plan is not None and plan.blocked
-    assert "Settings" in plan.limitation
 
 
 async def test_desktop_routes_folder_validation(tmp_path):

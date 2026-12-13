@@ -143,7 +143,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     await _start_chat_job(
                         session_id=session_id,
                         user_content=payload.get("content", ""),
-                        target_engine=payload.get("target_engine"),
+                        target_engine=payload.get("execution_mode") or payload.get("target_engine"),
                         user_id=user_id,
                         resume_task_id=payload.get("resume_task_id"),
                     )
@@ -282,9 +282,16 @@ async def _start_chat_job(session_id: str, user_content: str, target_engine, use
     if len(user_content) > MAX_CHAT_CHARS:
         await _send_notice(session_id, f"⚠️ That message is too long (limit {MAX_CHAT_CHARS:,} characters).")
         return
-    # auto = universal routing; web/desktop/file/hybrid = the user's explicit environment choice (advanced).
-    if target_engine not in (None, "auto", "web", "desktop", "file", "hybrid"):
-        target_engine = None
+    # Exactly two execution modes, chosen by the user: browser | desktop. Older clients sent web/auto
+    # (→ browser) or file/hybrid (→ desktop); anything else is refused rather than guessed.
+    from app.services.execution_mode import normalize_mode
+    raw_mode = target_engine
+    target_engine = normalize_mode(raw_mode, default="") if raw_mode is not None else "browser"
+    if raw_mode == "web":
+        target_engine = "web"          # browser mode, explicitly a web task (no query classification)
+    if not target_engine:
+        await _send_notice(session_id, "⚠️ Choose Browser or Desktop mode before sending a task.")
+        return
     if limiter.hit(f"chat:{user_id}", limit=20, window_s=60):
         await _send_notice(session_id, "⏳ You're sending instructions very quickly — wait a moment and try again.")
         return
@@ -458,10 +465,10 @@ async def _handle_chat_message(
             full_response = orch_result.output
             await manager.send_text_chunk(session_id, full_response, msg_id)
             await manager.send_stream_end(session_id, msg_id)
-        elif orch_result.task_type in ("desktop", "file", "hybrid"):
+        elif orch_result.task_type in ("desktop", "mode"):
             out = orch_result.output or ""
             icon = {"completed": "✅", "completed_unverified": "⚠️", "denied": "🛑", "blocked": "🛡️",
-                    "cancelled": "⏹️", "terminated": "⏹️", "failed": "⚠️"}.get(orch_result.status, "ℹ️")
+                    "cancelled": "⏹️", "terminated": "⏹️", "failed": "⚠️", "wrong_mode": "🔀"}.get(orch_result.status, "ℹ️")
             if orch_result.status == "completed_unverified":
                 out = f"{out}\n\n(I could not fully verify this on screen — please check.)"
             full_response = f"{icon} {out}".strip()

@@ -21,7 +21,7 @@ _REF = r"^d\d{1,5}$"
 # Keys the planner may press. Modifier combos are checked by the policy (send/close shortcuts need approval).
 ALLOWED_KEYS = frozenset({
     "enter", "tab", "escape", "esc", "space", "backspace", "delete", "up", "down", "left", "right", "home", "end",
-    "pageup", "pagedown", "f2", "f3", "f5", "f6", "f10",
+    "pageup", "pagedown", "f2", "f3", "f5", "f6", "f10", "f12",
 })
 _MODIFIERS = frozenset({"ctrl", "alt", "shift"})
 

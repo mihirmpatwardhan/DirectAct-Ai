@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 # Containers whose children can be huge (file lists, mail folders): only the first items are read.
 _BIG_CONTAINERS = {"List", "DataGrid", "Tree", "Table"}
 _CONTAINER_CHILD_CAP = 30
+_GRID_ROWS, _GRID_COLS = 12, 8      # top-left block of a grid read through the Grid pattern
 _SKIP_SUBTREE_ROLES = {"ScrollBar"}
 # Items inside big containers: their inner cells (Name/Date/Size columns …) are not read one by one.
 _ITEM_ROLES = {"ListItem", "DataItem", "TreeItem"}
@@ -226,12 +227,16 @@ class WindowsUIAAdapter(DesktopAdapter):
             if len(snap.elements) >= max_elements:
                 snap.truncated = True
                 return
-            try:
-                kids = wrapper.children()
-            except Exception:
-                return
             role_parent = wrapper.element_info.control_type
+            kids = self._grid_cells(wrapper) if role_parent in ("DataGrid", "Table") else None
+            if kids is None:
+                try:
+                    kids = wrapper.children()
+                except Exception:
+                    return
             cap = _CONTAINER_CHILD_CAP if role_parent in _BIG_CONTAINERS else 400
+            if role_parent in ("DataGrid", "Table"):
+                cap = max(cap, _GRID_ROWS * _GRID_COLS)
             if len(kids) > cap:
                 snap.element_cap_notes.append(f"(only the first {cap} of {len(kids)} items of "
                                               f"\"{wrapper.element_info.name or role_parent}\" were read)")
@@ -244,6 +249,11 @@ class WindowsUIAAdapter(DesktopAdapter):
                     el, is_window = self._element(child, f"d{next(counter)}", depth, parent_ref, last_label[0])
                 except Exception:
                     continue
+                pos = getattr(child, "_directact_grid_pos", None)
+                if pos is not None:
+                    el.grid_pos = pos
+                if is_window and not el.handle:
+                    is_window = False        # a window-like pane without its own native window: read it inline
                 if is_window:
                     snap.dialogs.append(self._window_info(child, owner=info.handle, fg=fg))
                 if el.role == "Text" and el.name:
@@ -266,6 +276,30 @@ class WindowsUIAAdapter(DesktopAdapter):
             while len(self._snaps) > self.MAX_SNAPSHOTS:
                 self._snaps.popitem(last=False)
         return snap
+
+    def _grid_cells(self, wrapper) -> Optional[list]:
+        """A grid (spreadsheet, table) exposes millions of virtual cells: read the top-left block through the
+        Grid pattern (row-major) instead of the first N children, which are mostly column headers."""
+        from pywinauto.uia_defines import get_elem_interface
+        from pywinauto.uia_element_info import UIAElementInfo
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        try:
+            grid = get_elem_interface(wrapper.element_info.element, "Grid")
+            rows, cols = int(grid.CurrentRowCount), int(grid.CurrentColumnCount)
+        except Exception:
+            return None
+        if rows <= 0 or cols <= 0:
+            return None
+        out = []
+        for r in range(min(rows, _GRID_ROWS)):
+            for c in range(min(cols, _GRID_COLS)):
+                try:
+                    w = UIAWrapper(UIAElementInfo(grid.GetItem(r, c)))
+                    w._directact_grid_pos = (r, c)
+                    out.append(w)
+                except Exception:
+                    continue
+        return out or None
 
     def _element(self, wrapper, ref: str, depth: int, parent_ref: Optional[str], label: str):
         from pywinauto.uia_defines import get_elem_interface
@@ -373,8 +407,12 @@ class WindowsUIAAdapter(DesktopAdapter):
             rid = tuple(ei.runtime_id or ())
             if el is not None and el.runtime_id and rid and rid != el.runtime_id:
                 return False
-            _ = ei.control_type
-            return bool(ei.enabled) or True
+            _ = ei.element.CurrentProcessId      # raises UIA_E_ELEMENTNOTAVAILABLE once the control is gone
+            r = ei.rectangle
+            if el is not None and el.rect != (0, 0, 0, 0) and (r.right - r.left) <= 0 and (r.bottom - r.top) <= 0 \
+                    and not el.offscreen:
+                return False                          # collapsed to nothing: the view was rebuilt
+            return True
         except Exception:
             return False
 
@@ -463,6 +501,32 @@ class WindowsUIAAdapter(DesktopAdapter):
                 except Exception:
                     return None
         return await self._worker.run(_do, timeout=15)
+
+    async def select_element(self, snap: UISnapshot, ref: str) -> None:
+        """Make a grid cell / list item the current one (SelectionItem), without clicking."""
+        def _do():
+            w = self._resolve(snap, ref)
+            from pywinauto.uia_defines import get_elem_interface
+            try:
+                get_elem_interface(w.element_info.element, "SelectionItem").Select()
+            except Exception:
+                try:
+                    get_elem_interface(w.element_info.element, "Invoke").Invoke()
+                except Exception:
+                    raise DesktopError(DesktopErrorKind.NOT_SUPPORTED, "This item cannot be selected.") from None
+        await self._worker.run(_do, timeout=10)
+
+    async def document_text(self, snap: UISnapshot, ref: str, max_chars: int = 20000) -> Optional[str]:
+        """Text of a document control through the Text pattern (word processors, rich editors) — read-only."""
+        def _do():
+            w = self._resolve(snap, ref)
+            from pywinauto.uia_defines import get_elem_interface
+            try:
+                rng = get_elem_interface(w.element_info.element, "Text").DocumentRange
+                return rng.GetText(max_chars)
+            except Exception:
+                return None
+        return await self._worker.run(_do, timeout=20)
 
     async def toggle(self, snap: UISnapshot, ref: str, checked: bool) -> str:
         def _do():
@@ -568,14 +632,33 @@ class WindowsUIAAdapter(DesktopAdapter):
             try:
                 if win32gui.IsIconic(handle):
                     win32gui.ShowWindow(handle, win32con.SW_RESTORE)
-                try:
-                    win32gui.SetForegroundWindow(handle)
-                except Exception:
-                    # Windows refuses foreground changes from background processes unless input is attached;
-                    # UIA SetFocus is the sanctioned alternative.
-                    self._wrapper_for(handle).element_info.element.SetFocus()
-                time.sleep(0.15)
-                return win32gui.GetForegroundWindow() == handle or _root_owner(win32gui.GetForegroundWindow()) == _root_owner(handle)
+                def is_fg() -> bool:
+                    fg = win32gui.GetForegroundWindow()
+                    return fg == handle or _root_owner(fg) == _root_owner(handle)
+
+                if is_fg():
+                    return True
+                for attempt in range(3):
+                    try:
+                        if attempt:
+                            # Windows only lets the thread that owns the foreground input change the foreground
+                            # window. Share its input state for this one call (AttachThreadInput) instead of
+                            # injecting a key: a synthetic ALT tap turns on Office's ribbon KeyTips, and the next
+                            # typed letters then run ribbon commands (seen in the benchmark: a recent workbook was
+                            # opened from the File menu).
+                            _foreground_via_attach(handle)
+                        else:
+                            win32gui.SetForegroundWindow(handle)
+                    except Exception:
+                        try:
+                            self._wrapper_for(handle).element_info.element.SetFocus()
+                        except Exception:
+                            pass
+                    for _ in range(6):
+                        time.sleep(0.05)
+                        if is_fg():
+                            return True
+                return is_fg()
             except DesktopError:
                 raise
             except Exception:
@@ -647,6 +730,25 @@ class WindowsUIAAdapter(DesktopAdapter):
                 logger.debug("Window capture failed: %s", exc)
                 return None
         return await self._worker.run(_do, timeout=15)
+
+
+def _foreground_via_attach(handle: int) -> None:
+    import win32api
+    import win32gui
+    import win32process
+    fg = win32gui.GetForegroundWindow()
+    mine = win32api.GetCurrentThreadId()
+    theirs = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+    attached = False
+    try:
+        if theirs and theirs != mine:
+            win32process.AttachThreadInput(mine, theirs, True)
+            attached = True
+        win32gui.BringWindowToTop(handle)
+        win32gui.SetForegroundWindow(handle)
+    finally:
+        if attached:
+            win32process.AttachThreadInput(mine, theirs, False)
 
 
 def _root_owner(hwnd: int) -> int:

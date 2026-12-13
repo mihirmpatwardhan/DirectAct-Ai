@@ -32,6 +32,11 @@ class WebAutomationEngine:
         resume_answers: list[dict] | None = None,
         preapproved: dict | None = None,
     ) -> dict:
+        from app.services.execution_mode import BROWSER, ModeViolation, require_mode
+        try:
+            require_mode(task_id, BROWSER, "browser task")   # a Desktop-mode task can never drive the browser
+        except ModeViolation as exc:
+            return {"success": False, "error": str(exc), "steps": 0, "mode_violation": True}
         if page is None:
             return {"success": False, "error": "No browser page is available for this task.", "steps": 0}
         result = await self.agent.run(

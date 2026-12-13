@@ -9,7 +9,7 @@ import { Button, IconButton } from '../../components/ui/Button.jsx';
 import { confirmAction } from '../../components/ui/Confirm.jsx';
 import { toast } from '../../components/ui/Toast.jsx';
 import { memoryApi, errorMessage } from '../../lib/api.js';
-import { canResume, isActive, memoryStatus, provenanceLabel, routeMeta } from '../../lib/taskModel.js';
+import { canResume, executionModeOf, isActive, memoryStatus, provenanceLabel, routeMeta } from '../../lib/taskModel.js';
 import { cx, relativeTime, toDate } from '../../lib/format.js';
 import { useApp } from '../../store/app.js';
 import { TaskDetail } from './TaskDetail.jsx';
@@ -21,15 +21,15 @@ const FILTERS = [
   ['done', 'Completed'],
   ['stopped', 'Failed / stopped'],
   ['browser', 'Browser'],
-  ['desktop', 'Desktop & files'],
+  ['desktop', 'Desktop'],
 ];
 
 function inFilter(t, f) {
   if (f === 'open') return ['terminated', 'failed', 'cancelled', 'waiting', 'running'].includes(t.status);
   if (f === 'done') return t.status === 'completed';
   if (f === 'stopped') return ['failed', 'terminated', 'cancelled'].includes(t.status);
-  if (f === 'browser') return (t.environment || 'browser') === 'browser';
-  if (f === 'desktop') return ['desktop', 'file', 'hybrid'].includes(t.environment);
+  if (f === 'browser') return executionModeOf(t.execution_mode || t.environment) === 'browser';
+  if (f === 'desktop') return executionModeOf(t.execution_mode || t.environment) === 'desktop';
   return true;
 }
 
@@ -159,7 +159,7 @@ export default function HistoryPage() {
                         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-faint">
                           <Pill tone={st.tone}>{st.text}</Pill>
                           <span>{relativeTime(t.created_at)}</span>
-                          <span className="rounded-full border border-line px-2 py-0.5">{routeMeta(t.environment || 'browser').label}</span>
+                          <span className="rounded-full border border-line px-2 py-0.5">{routeMeta(t.execution_mode || t.environment).label}</span>
                           {(t.apps || []).slice(0, 2).map((a) => <span key={a} className="hidden truncate sm:inline">{a}</span>)}
                           {t.sites.slice(0, 2).map((s) => <span key={s} className="hidden truncate sm:inline">{s}</span>)}
                         </div>

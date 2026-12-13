@@ -90,6 +90,7 @@ class UIElement:
     runtime_id: tuple = ()
     rect: tuple[int, int, int, int] = (0, 0, 0, 0)
     read_only: bool = False
+    grid_pos: Optional[tuple] = None          # (row, column) of a grid cell, from the Grid pattern
 
     @property
     def display_name(self) -> str:
@@ -190,7 +191,8 @@ class UISnapshot:
     def progress_key(self) -> str:
         """Coarse state for loop detection: window + dialogs + editable values (not volatile text)."""
         parts = [self.window.title, *(d.title for d in self.dialogs)]
-        parts += [f"{e.name}={e.value}" for e in self.elements if e.role in ("Edit", "ComboBox") and not e.is_password]
+        parts += [f"{e.name}={e.value}" for e in self.elements
+                  if e.role in ("Edit", "ComboBox", "DataItem", "Document") and e.value and not e.is_password]
         parts += [e.name for e in self.elements if e.role in ("ListItem",)][:30]
         return hashlib.sha256("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:20]
 
@@ -211,15 +213,25 @@ class UISnapshot:
         if self.dialogs:
             lines.append("OPEN DIALOGS ON TOP: " + "; ".join(d.label() for d in self.dialogs))
         skip = {"Minimize", "Maximize", "Close", "Restore", "System"}
-        shown = 0
-        for e in self.elements:
-            if e.role in ("TitleBar", "MenuBar") or (e.role in ("Button", "MenuItem") and e.name in skip and e.depth <= 2):
-                continue
+        cands = [e for e in self.elements if not (e.role in ("TitleBar", "MenuBar") or
+                                                  (e.role in ("Button", "MenuItem") and e.name in skip and e.depth <= 2))]
+        if len(cands) > max_elements:
+            # Too many controls (e.g. a ribbon): keep the content the task works on — fields, documents, grid
+            # cells, list items, the focused control — and fill the rest in tree order.
+            content = {"Edit", "Document", "DataItem", "ListItem", "ComboBox", "TreeItem", "CheckBox", "RadioButton"}
+            first = [id(e) for e in cands if e.focused or (e.role in content and (e.value or e.name))]
+            keep = set(first[: int(max_elements * 0.7)])
+            for e in cands:
+                if len(keep) >= max_elements:
+                    break
+                keep.add(id(e))
+            picked = [e for e in cands if id(e) in keep]
+        else:
+            picked = cands
+        for e in picked:
             lines.append(e.to_prompt())
-            shown += 1
-            if shown >= max_elements:
-                lines.append(f"… {len(self.elements) - shown} more elements not shown")
-                break
+        if len(picked) < len(cands):
+            lines.append(f"… {len(cands) - len(picked)} more controls not shown")
         if self.truncated:
             lines.append("(the accessibility tree was large; only the first part was read)")
         lines.extend(self.element_cap_notes[:5])
@@ -276,6 +288,12 @@ class DesktopAdapter(ABC):
 
     @abstractmethod
     async def get_value(self, snap: UISnapshot, ref: str) -> Optional[str]: ...
+
+    async def document_text(self, snap: UISnapshot, ref: str, max_chars: int = 20000) -> Optional[str]:
+        return None
+
+    async def select_element(self, snap: UISnapshot, ref: str) -> None:
+        raise DesktopError(DesktopErrorKind.NOT_SUPPORTED, "Selecting items is not supported here.")
 
     @abstractmethod
     async def toggle(self, snap: UISnapshot, ref: str, checked: bool) -> str: ...

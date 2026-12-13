@@ -45,11 +45,11 @@ _ASSOC_TYPES = [".pdf", ".docx", ".doc", ".txt", ".md", ".csv", ".xlsx", ".pptx"
 _NAME_TAGS: list[tuple[str, re.Pattern]] = [
     ("email", re.compile(r"\b(mail|outlook|thunderbird|mailbird|em ?client|mailspring)\b", re.I)),
     ("text_editing", re.compile(r"\b(notepad|editor|wordpad|text ?edit|sublime|notepad\+\+|vs ?code|visual studio code)\b", re.I)),
-    ("documents", re.compile(r"\b(word|writer|libreoffice|openoffice|pages|docs?)\b", re.I)),
+    ("documents", re.compile(r"(^(microsoft )?word$|\b(libreoffice|openoffice) writer\b|\bwordpad\b|^writer$|^pages$|\bonlyoffice\b|\bwps (office|writer)\b)", re.I)),
     ("spreadsheets", re.compile(r"\b(excel|calc|sheets?|spreadsheet)\b", re.I)),
-    ("pdf_viewer", re.compile(r"\b(acrobat|pdf|sumatra|foxit|okular|reader)\b", re.I)),
+    ("pdf_viewer", re.compile(r"\b(acrobat|pdf|sumatra(pdf)?|foxit|okular|evince|nitro)\b", re.I)),
     ("browser", re.compile(r"\b(chrome|edge|firefox|brave|opera|vivaldi|browser)\b", re.I)),
-    ("file_manager", re.compile(r"\b(file explorer|explorer|files)\b", re.I)),
+    ("file_manager", re.compile(r"(^(windows )?(file )?explorer$|^files$|\b(total commander|directory opus|files app|nautilus|dolphin|finder)\b)", re.I)),
     ("images", re.compile(r"\b(photos?|paint|image|viewer|gimp)\b", re.I)),
     ("calculator", re.compile(r"\bcalculator\b", re.I)),
     ("messaging", re.compile(r"\b(whatsapp|teams|slack|discord|telegram|signal|messenger|skype)\b", re.I)),
@@ -152,11 +152,12 @@ class CapabilityRegistry:
             if words:
                 hits = sum(1 for w in words if w in name)
                 score += 2 * hits / len(words) * 2
+            relevant = score > 0        # matches the capability or the user's words
             if a.running:
-                score += 1
+                score += 1              # a tie-breaker only: running is not a capability
             if "default:" + (capability or "") in a.capabilities:
                 score += 1
-            if score > 0:
+            if relevant or (not capability and not words and score > 0):
                 out.append((score, a))
         out.sort(key=lambda x: -x[0])
         return [a for _, a in out]
@@ -231,31 +232,52 @@ def _installed_apps() -> list[AppInfo]:
                 continue
             path = appid if re.match(r"^[a-zA-Z]:\\", appid) and appid.lower().endswith(".exe") else ""
             apps[key] = AppInfo(app_id=key, name=name, path=path, source="start_menu",
-                                capabilities=_name_tags(name + " " + appid))
+                                capabilities=_name_tags(name, appid))
     except Exception as exc:
         logger.info("Start menu discovery failed: %s", exc)
     return list(apps.values())
 
 
-def _name_tags(text: str) -> list[str]:
-    tags = [tag for tag, rx in _NAME_TAGS if rx.search(text)]
-    if _RESTRICTED.search(text):
+_EXE_TAGS = {"winword": "documents", "excel": "spreadsheets", "notepad": "text_editing", "explorer": "file_manager",
+             "acrord32": "pdf_viewer", "acrobat": "pdf_viewer", "sumatrapdf": "pdf_viewer", "foxitpdfreader":
+             "pdf_viewer", "outlook": "email", "olk": "email", "thunderbird": "email", "powerpnt": "presentations"}
+
+
+def _name_tags(name: str, appid: str = "") -> list[str]:
+    """Capabilities from the application's display name (anchored, so "NI Digital Reader" is not a PDF reader
+    and "Reset preferences files" is not a file manager) plus its executable or package name."""
+    tags = [tag for tag, rx in _NAME_TAGS if rx.search(name.strip())]
+    for tok in re.findall(r"[a-z0-9]+", (appid or "").lower()):
+        tag = _EXE_TAGS.get(tok)
+        if tag and tag not in tags:
+            tags.append(tag)
+    if _RESTRICTED.search(name + " " + appid):
         tags.append("restricted")
+    if "restricted" in tags:   # a restricted tool is never offered for any capability
+        tags = ["restricted"] + [t for t in tags if t == "browser"]
     return tags
 
 
 def _apply_associations(apps: list[AppInfo], assoc: dict, mailto: Optional[dict]) -> None:
     def match(handler: dict) -> Optional[AppInfo]:
-        hname = (handler.get("name") or "").lower()
+        hname = (handler.get("name") or "").lower().strip()
         exe = (handler.get("exe") or "").lower()
         exe_base = os.path.splitext(os.path.basename(exe))[0]
-        for a in apps:
-            if a.source == "directact_practice":
-                continue
-            an = a.name.lower()
-            if hname and (an == hname or hname in an or an in hname):
+        pool = [a for a in apps if a.source != "directact_practice" and "restricted" not in a.capabilities]
+        # Strongest evidence first: same executable, then same display name, then a close name.
+        for a in pool:
+            if exe and a.path and os.path.normcase(a.path) == os.path.normcase(handler.get("exe") or ""):
                 return a
-            if exe_base and (exe_base in a.app_id.lower() or exe_base in an.replace(" ", "")):
+        for a in pool:
+            if hname and a.name.lower() == hname:
+                return a
+        for a in pool:
+            an = a.name.lower()
+            if hname and len(an) > 3 and (hname.startswith(an) or an.startswith(hname)):
+                return a
+        for a in pool:
+            if exe_base and len(exe_base) > 3 and (exe_base == a.name.lower().replace(" ", "") or
+                                                  re.search(rf"\b{re.escape(exe_base)}\b", a.app_id.lower())):
                 return a
         return None
 

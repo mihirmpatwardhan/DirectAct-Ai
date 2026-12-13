@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import os
 import re
+
+from app.services.desktop.files import WRITE as WRITE_OP
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -114,13 +116,15 @@ def classify(action, snap: Optional[UISnapshot], files: Optional[FileAccessPolic
             return DesktopDecision(Level.DENY, "no folder access is configured", "file_permission")
         op = SHARE if kind == "attach_file" else READ
         if kind == "select_file_in_dialog" and getattr(action, "purpose", "open") == "save":
-            from app.services.desktop.files import WRITE
-            op = WRITE
+            op = WRITE_OP
         d = files.check(path, op)
         if not d.allowed:
             return DesktopDecision(Level.DENY, d.reason, "file_permission")
         if d.needs_approval:
             return DesktopDecision(Level.CONFIRM, d.reason, "share")
+        if op == WRITE_OP and os.path.exists(path):
+            return DesktopDecision(Level.CONFIRM, f"{os.path.basename(path)} already exists and would be replaced",
+                                   "overwrite")
         return DesktopDecision(Level.ALLOW, d.reason)
 
     if kind in ("type_text", "set_value", "fill_form"):
@@ -200,3 +204,16 @@ def is_restricted_app(app) -> bool:
                "control.exe", "gpedit.msc", "secpol.msc"} and app.source != "directact_practice":
         return True
     return False
+
+
+# ── secret redaction ─────────────────────────────────────────────────────────
+# Window and tab titles can show the user's own files (an open ".env" tab, a token in a file name). Nothing that
+# looks like a credential is ever sent to the AI model, streamed to the UI or written to a report.
+_SECRET = re.compile(
+    r"(AIza[0-9A-Za-z_\-]{8,}|sk-(ant-)?[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abpr]-[A-Za-z0-9-]{8,}|"
+    r"AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|"
+    r"(?i:\b(?:[a-z_]*api[_-]?keys?|[a-z_]*token|[a-z_]*secret|password|passwd)\s*[=:]\s*)[^\s\"',;]{4,})")
+
+
+def redact_secrets(text: str) -> str:
+    return _SECRET.sub("[redacted]", text or "")

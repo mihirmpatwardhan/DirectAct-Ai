@@ -23,24 +23,27 @@ const STEP_PHASE = {
   open_file: 'Opening the file',
 };
 
-const ENV_DEFAULT = { desktop: 'Working in the application', file: 'Working with your files' };
+const ENV_DEFAULT = { desktop: 'Working in the application' };
 
 export function stepPhase(commandType, environment) {
   return STEP_PHASE[commandType] ?? ENV_DEFAULT[environment] ?? 'Working on the page';
 }
 
-/** Where a task runs: browser, desktop application, local files, or several (hybrid). */
+/** The two execution modes. Older records (web/file/hybrid) are shown as the mode they were migrated to. */
 export const ROUTE_META = {
-  browser: { label: 'Browser', hint: 'Works in your Chrome' },
-  web: { label: 'Browser', hint: 'Works in your Chrome' },
-  desktop: { label: 'Desktop app', hint: 'Operates an application on this PC' },
-  file: { label: 'Files', hint: 'Works with files in folders you authorized' },
-  hybrid: { label: 'Hybrid', hint: 'Combines files, applications and the browser' },
+  browser: { label: 'Browser', hint: 'Works only in your connected browser' },
+  desktop: { label: 'Desktop', hint: 'Works with applications on this PC and your authorized folders' },
   query: { label: 'Answer', hint: 'Answered without acting' },
 };
 
+export function executionModeOf(value) {
+  if (['desktop', 'file', 'files', 'hybrid'].includes(value)) return 'desktop';
+  if (value === 'query') return 'query';
+  return 'browser';
+}
+
 export function routeMeta(route) {
-  return ROUTE_META[route] ?? ROUTE_META.browser;
+  return ROUTE_META[executionModeOf(route)];
 }
 
 /** Headline for a task from its latest real state + steps. */

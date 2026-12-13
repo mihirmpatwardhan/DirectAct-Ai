@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, ArrowUp, FolderOpen, Globe2, Mic, Sparkles, Square } from 'lucide-react';
+import { AppWindow, ArrowUp, Globe2, Mic, Square } from 'lucide-react';
 import { IconButton } from '../../components/ui/Button.jsx';
 import { createRecognizer, isSpeechRecognitionSupported } from '../../lib/voice.js';
 import { cx } from '../../lib/format.js';
 import { useApp } from '../../store/app.js';
 
-// Auto routing is the default: Direct Act decides between the browser, desktop applications and your files.
-// The other modes are the advanced environment selector.
+// Exactly two environments, chosen by the user. Direct Act never switches between them on its own: a task that
+// needs the other one is explained and the user is asked to switch.
 const MODES = [
-  { id: 'auto', label: 'Auto', icon: Sparkles, hint: 'Answers questions, or picks the browser, a desktop app or your files' },
-  { id: 'web', label: 'Browser', icon: Globe2, hint: 'Always do this in Chrome' },
-  { id: 'desktop', label: 'Desktop', icon: AppWindow, hint: 'Use an application on this PC (turn on in Settings → Desktop & files)' },
-  { id: 'file', label: 'Files', icon: FolderOpen, hint: 'Work with files in the folders you authorized' },
+  { id: 'browser', label: 'Browser', icon: Globe2, hint: 'Works only in your connected browser. Never opens desktop applications.' },
+  { id: 'desktop', label: 'Desktop', icon: AppWindow, hint: 'Works with applications on this PC and the folders you authorized. Never opens a browser.' },
 ];
 
 /**
@@ -21,7 +19,8 @@ const MODES = [
 export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }) {
   const draft = useApp((s) => s.composerDraft);
   const setDraft = useApp((s) => s.setComposerDraft);
-  const [mode, setMode] = useState('auto');
+  const mode = useApp((s) => s.executionMode);
+  const setMode = useApp((s) => s.setExecutionMode);
   const [listening, setListening] = useState(false);
   const [note, setNote] = useState(null);
   const ref = useRef(null);
@@ -80,16 +79,17 @@ export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }
           className="block max-h-[220px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-1 pt-4 text-[16px] leading-relaxed outline-none placeholder:text-faint"
         />
         <div className="flex items-center gap-1.5 px-2.5 pb-2.5">
-          <div role="radiogroup" aria-label="Mode" className="flex rounded-full bg-raised p-0.5">
+          <div role="radiogroup" aria-label="Execution mode" className="flex rounded-full bg-raised p-0.5">
             {MODES.map((m) => {
               const Icon = m.icon;
               const on = mode === m.id;
               return (
-                <button key={m.id} role="radio" aria-checked={on} aria-label={m.label} title={m.hint} onClick={() => setMode(m.id)}
+                <button key={m.id} role="radio" aria-checked={on} aria-label={`${m.label} mode`} title={m.hint} onClick={() => setMode(m.id)}
+                  disabled={!!activeTaskId}
                   className={cx('flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors',
-                    on ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text')}>
+                    on ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text', activeTaskId && !on && 'opacity-50')}>
                   <Icon size={14} className={on ? 'text-ember' : ''} />
-                  <span className={m.id === 'auto' ? '' : 'hidden sm:inline'}>{m.label}</span>
+                  <span className="uppercase tracking-[0.04em]">{m.label}</span>
                 </button>
               );
             })}
@@ -114,7 +114,9 @@ export function Composer({ onSend, busyReason, activeTaskId, onStop, autoFocus }
         </div>
       </div>
       <p className="mt-2 min-h-[1.1rem] px-3 text-center text-[11.5px] text-faint" aria-live="polite">
-        {note || busyReason || 'Direct Act asks before sending, buying, posting or deleting anything.'}
+        {note || busyReason || (mode === 'desktop'
+          ? 'Desktop mode: applications and authorized folders only. Direct Act asks before sending, saving over or deleting anything.'
+          : 'Browser mode: your connected browser only. Direct Act asks before sending, buying, posting or deleting anything.')}
       </p>
     </div>
   );

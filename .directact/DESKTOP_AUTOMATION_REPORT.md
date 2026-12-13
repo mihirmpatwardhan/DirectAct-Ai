@@ -1,5 +1,10 @@
 # Universal Desktop, File and Browser Agent — Report
 
+> **Superseded in part (2026-12-13).** The auto routing described in §1 (`universal/routing.py`,
+> `universal/runner.py`, routes `file`/`hybrid`) was removed. DirectAct now has exactly two user-chosen modes,
+> Browser and Desktop, enforced by the backend (`execution_mode.py`, `desktop_mode.py`). File operations are Desktop
+> capabilities. See README §Execution modes and `DESKTOP_FAILURE_REPORT.md`. The desktop modules in §2 remain.
+
 Date: 2026-12-12. Scope: upgrade of DirectAct from a Chrome-only agent into a universal agent for the browser,
 Windows desktop applications and local files. Principle kept throughout: **the model reasons about what needs to
 be done; the backend decides how it can safely be done.**

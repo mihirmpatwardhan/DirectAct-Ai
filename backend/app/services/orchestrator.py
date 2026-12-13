@@ -1,22 +1,22 @@
 """
-Execution Orchestrator — universal pipeline (browser, desktop applications, local files)
-=======================================================================================
+Execution Orchestrator — exactly two execution modes, chosen by the user
+=======================================================================
 Central coordinator for a user instruction.
 
-Data flow:
-  User input → universal routing (app/services/universal/routing.py):
-      fast cue screen → environment discovery → AI intent (validated) → deterministic route planner
-    ├─ desktop | file | hybrid → UniversalTaskRunner (files → desktop agent → browser, with approvals)
-    └─ browser | query         → TaskRouter (web | query) → MalwareGuard → web_engine (browser agent)
-  → typed events → WebSocket → UI
+  The user chooses the environment. The AI understands the task. The backend controls execution.
 
-Requests with no sign of local files or applications skip the universal layer entirely, so the browser
-path keeps its latency and behaviour. Typed intervention / approval handling is provided by the
-Human-in-the-Loop manager for every environment.
+  mode = browser → BrowserExecutionProvider: TaskRouter (web | query) → MalwareGuard → web_engine, inside the
+                   user's selected, connected browser. It never launches a desktop application.
+  mode = desktop → DesktopExecutionProvider (app/services/desktop_mode.py): installed applications through
+                   accessibility + authorized local files. It never opens a browser.
+
+There is no automatic routing between the modes. A request that clearly needs the other mode is answered with an
+explanation and a request to switch (execution_mode.mode_mismatch); nothing runs. Every task stores its mode;
+a resumed task runs in the mode it was started in. Typed events → WebSocket → UI.
 
 Security guarantee:
-  The Orchestrator does NOT contain security logic. Security is entirely within
-  MalwareGuard; every task passes through it before execution.
+  The Orchestrator does NOT contain security logic. Browser tasks pass through MalwareGuard; desktop actions
+  through the desktop policy engine. Cross-mode calls are refused by execution_mode.require_mode.
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from enum import Enum
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services import execution_mode as modes
 
 from app.schemas.action_vocabulary import ActionPlan, OpenURL
 from app.schemas.events import (
@@ -168,18 +170,21 @@ class ExecutionOrchestrator:
                                                     task_id=resume_task_id)
         if memory_intent == "resume":
             return await self._resume_previous_task(user_input, action_id, session_id, db, execution_mode, user_id)
-        if memory_intent == "recall" and target_engine != "web":
+        mode = modes.normalize_mode(target_engine)
+        if memory_intent == "recall":
             return await self._answer_from_memory(user_input, action_id, user_id)
 
-        # Step 0b: universal routing — local files, desktop applications or a hybrid of environments.
-        if target_engine != "web":
-            plan = await self._universal_plan(user_input, target_engine, user_id)
-            if plan is not None:
-                return await self._execute_universal_task(user_input, plan, action_id, session_id, db, user_id)
+        if mode == modes.DESKTOP:
+            return await self._execute_desktop_task(user_input, action_id, session_id, db, user_id)
+
+        # Browser mode. A request for a desktop application is explained, never re-routed.
+        mismatch = modes.mode_mismatch(user_input, modes.BROWSER)
+        if mismatch is not None:
+            return await self._wrong_mode(user_input, mismatch, action_id, session_id, db)
 
         # Step 1: Route (web | query). Ambiguous requests use the LLM classifier.
-        decision = task_router.classify(user_input, target_engine=target_engine)
-        if decision.task_type == TaskType.AMBIGUOUS and target_engine != "web":
+        decision = task_router.classify(user_input, target_engine="web" if target_engine == "web" else None)
+        if decision.task_type == TaskType.AMBIGUOUS:
             decision = await task_router.classify_with_llm(user_input)
         logger.info(f"Router: type={decision.task_type.value} confidence={decision.confidence:.2f}")
 
@@ -213,67 +218,45 @@ class ExecutionOrchestrator:
             user_id=user_id,
         )
 
-    async def _universal_plan(self, user_input: str, target_engine: Optional[str], user_id: str):
-        """Return a RoutePlan for desktop/file/hybrid work, or None to keep the browser/query pipeline."""
-        from app.services.llm_service import llm_service
-        from app.services.universal import routing
-        forced = target_engine in ("desktop", "file", "hybrid")
-        if not forced and not routing.has_local_cues(user_input):
-            return None
-        try:
-            env = await routing.discover_environment(user_id, llm_ready=llm_service.is_configured)
-            intent = await routing.understand(user_input, env, llm_service)
-        except Exception as exc:
-            logger.warning("Universal routing failed (%s); using the browser pipeline", exc)
-            return None
-        if forced and intent.route in ("browser", "query"):
-            from app.services.universal.routing import Subtask
-            intent.route = target_engine if target_engine != "hybrid" else "desktop"
-            intent.environments = ["desktop"] if intent.route != "file" else ["file"]
-            if not intent.subtasks:
-                intent.subtasks = [Subtask("desktop", "operate_app", user_input)] if intent.route != "file" else \
-                    [Subtask("file", "find", user_input)]
-        if intent.route in ("browser", "query"):
-            return None
-        plan = routing.plan_route(intent, env)
-        if plan.route in ("browser", "query") and not forced:
-            return None                      # e.g. webmail chosen as the more reliable route
-        if plan.blocked and not forced and "browser" in intent.environments and not env.desktop_enabled:
-            return None                      # desktop off: keep the previous browser behaviour
-        logger.info("Universal route: %s (%s)", plan.route, plan.reason)
-        return plan
+    async def _wrong_mode(self, user_input: str, mismatch, action_id: str, session_id: str,
+                          db: AsyncSession) -> OrchestratorResult:
+        await self._log_action(db=db, action_id=action_id, session_id=session_id, action_type="wrong_mode",
+                               description=mismatch.reason[:500], command=user_input, status="cancelled",
+                               threat_level="none", requires_approval=False)
+        return OrchestratorResult(action_id=action_id, status="wrong_mode", task_type="mode",
+                                  intent=f"Needs {mismatch.needed_mode} mode", routing_method="execution_mode",
+                                  parameters={"needed_mode": mismatch.needed_mode}, output=mismatch.message)
 
-    async def _execute_universal_task(self, user_input: str, plan, action_id: str, session_id: str,
-                                      db: AsyncSession, user_id: str) -> OrchestratorResult:
+    async def _execute_desktop_task(self, user_input: str, action_id: str, session_id: str, db: AsyncSession,
+                                    user_id: str, resumed_from: Optional[str] = None) -> OrchestratorResult:
+        """Desktop mode: the DesktopExecutionProvider runs the whole task (files are desktop capabilities)."""
+        from app.services.desktop_mode import run_desktop_task
         from app.services.hitl_manager import hitl_manager, task_lifecycle
         from app.services.llm_service import llm_service
         from app.services.memory_hooks import agent_event_hook
-        from app.services.universal.runner import UniversalTaskRunner
 
-        await self._log_action(db=db, action_id=action_id, session_id=session_id, action_type=plan.route,
-                               description=plan.intent.objective[:500], command=user_input, status="running",
+        await self._log_action(db=db, action_id=action_id, session_id=session_id, action_type="desktop",
+                               description=user_input[:500], command=user_input, status="running",
                                threat_level="none", requires_approval=False)
-
-        async def browser_runner(goal: str, task_id: str, step_offset: int) -> dict:
-            from app.services.web_engine import web_engine
-            page = await self._acquire_browser_page(task_id, session_id, user_id)
-            return await web_engine.run_task(task_query=goal, url="", session_id=session_id, task_id=task_id,
-                                             page=page)
-
-        runner = UniversalTaskRunner(llm_service, hitl_manager, task_lifecycle, browser_runner=browser_runner,
-                                     on_event=agent_event_hook(task_lifecycle))
-        res = await runner.run(user_input=user_input, plan=plan, task_id=action_id, session_id=session_id,
-                               user_id=user_id)
+        if task_lifecycle.get(action_id) is None:
+            task_lifecycle.create(session_id, user_id, user_input, task_id=action_id)
+        task_lifecycle.save_checkpoint(action_id, execution_mode=modes.DESKTOP, environment=modes.DESKTOP,
+                                       **({"resumed_from": resumed_from} if resumed_from else {}))
+        res = await run_desktop_task(text=user_input, llm=llm_service, hitl=hitl_manager, lifecycle=task_lifecycle,
+                                     task_id=action_id, session_id=session_id, user_id=user_id,
+                                     on_event=agent_event_hook(task_lifecycle), resumed_from=resumed_from)
         db_status = {"completed": "completed", "completed_unverified": "completed", "denied": "cancelled",
-                     "cancelled": "cancelled", "terminated": "cancelled"}.get(res.status, "failed")
+                     "cancelled": "cancelled", "terminated": "cancelled", "wrong_mode": "cancelled"}.get(res.status,
+                                                                                                         "failed")
         await self._update_action(db, action_id, db_status, result={"output": res.output, "steps": res.steps,
-                                                                     "apps": res.apps, "route": plan.route},
+                                                                     "apps": res.apps, "execution_mode": "desktop"},
                                   error_message=None if db_status == "completed" else res.output[:500])
-        return OrchestratorResult(action_id=action_id, status=res.status, task_type=plan.route,
-                                  intent=plan.intent.objective, confidence=plan.intent.confidence,
-                                  routing_method="universal_" + plan.intent.understood_by,
-                                  parameters={"route": plan.route, "apps": res.apps, "files": res.files,
-                                              "attachments": res.attachments}, output=res.output)
+        plan = res.plan or {}
+        return OrchestratorResult(action_id=action_id, status=res.status, task_type="desktop",
+                                  intent=plan.get("objective") or user_input[:200],
+                                  routing_method="execution_mode", parameters={
+                                      "execution_mode": "desktop", "apps": res.apps, "files": res.files,
+                                      "attachments": res.attachments}, output=res.output)
 
     async def _answer_from_memory(self, user_input: str, action_id: str, user_id: str) -> OrchestratorResult:
         from app.services.memory_context import build_memory_context
@@ -364,16 +347,15 @@ class ExecutionOrchestrator:
             return _msg(f"You have several unfinished tasks:\n{listing}\n"
                         "Which one should I continue? Reply for example \"continue task 2\".")
 
-        if (getattr(chosen, "environment", None) or "browser") in ("desktop", "file", "hybrid"):
-            # Desktop work is re-planned and re-inspected from the live screen; nothing is replayed blindly.
-            plan = await self._universal_plan(chosen.instruction, chosen.environment, user_id)
-            if plan is not None:
-                from app.services.memory_service import memory_recorder
-                from app.services.hitl_manager import task_lifecycle as _lc
-                _lc.create(session_id, user_id, chosen.instruction, task_id=action_id)
-                memory_recorder.submit(memory_service.mark_resumed(action_id, chosen.id, user_id))
-                return await self._execute_universal_task(chosen.instruction, plan, action_id, session_id, db,
-                                                          user_id)
+        chosen_mode = getattr(chosen, "execution_mode", None) or modes.mode_from_environment(
+            getattr(chosen, "environment", None))
+        if chosen_mode == modes.DESKTOP:
+            # A desktop task continues in Desktop mode, never in the browser. The live screen is re-inspected;
+            # nothing is replayed blindly.
+            from app.services.memory_service import memory_recorder
+            memory_recorder.submit(memory_service.mark_resumed(action_id, chosen.id, user_id))
+            return await self._execute_desktop_task(chosen.instruction, action_id, session_id, db, user_id,
+                                                    resumed_from=chosen.id)
         detail = await memory_service.get_task(user_id, chosen.id) or {"task": {}, "events": []}
         prior = resume_context(detail["task"], detail["events"])
         decision = task_router.classify(chosen.instruction, target_engine="web")
@@ -424,7 +406,9 @@ class ExecutionOrchestrator:
         if current is not None:
             task_lifecycle.attach_runner(action_id, current)
         await task_lifecycle.transition(action_id, TaskState.RUNNING, "task accepted")
-        task_lifecycle.save_checkpoint(action_id, phase="security_check", url=url)
+        modes.register(modes.ExecutionContext(modes.BROWSER, user_input, task_id=action_id, session_id=session_id,
+                                              user_id=user_id))
+        task_lifecycle.save_checkpoint(action_id, phase="security_check", url=url, execution_mode=modes.BROWSER)
         from app.services.memory_service import memory_recorder, memory_service
         if resumed_from and user_id:
             memory_recorder.submit(memory_service.mark_resumed(action_id, resumed_from, user_id))

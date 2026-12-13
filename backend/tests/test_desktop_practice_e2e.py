@@ -4,7 +4,7 @@
 before sending."
 
 Real parts: Windows UI Automation, the practice app's real windows and real Open-file dialog, the authorized
-file layer, the desktop policy, the HITL manager, the lifecycle and the universal runner. Only the AI model is
+file layer, the desktop policy, the HITL manager, the lifecycle and the Desktop mode provider. Only the AI model is
 scripted (a deterministic planner that reads the same prompt the real model gets), so the test is repeatable
 and never calls an API. Nothing is ever sent anywhere: the practice app writes "sent" mail to a temp outbox.
 
@@ -43,9 +43,9 @@ class ScriptedPlanner:
 
     async def complete_json(self, prompt: str) -> dict:
         self.calls += 1
-        if prompt.startswith("You are the intent-understanding stage"):
+        if "intent-understanding stage" in prompt[:200]:
             return {"objective": "Email the test report to a recipient with the practice email app",
-                    "route": "hybrid", "confidence": 0.9, "recipient": "", "recipient_is_address": False,
+                    "confidence": 0.9, "recipient": "", "recipient_is_address": False,
                     "app_hint": "practice email application",
                     "file": {"description": "test report PDF", "keywords": ["test", "report"],
                              "extensions": [".pdf"], "latest": False},
@@ -105,8 +105,7 @@ async def _run_demo(tmp_path, approve: bool):
     from app.services.desktop import settings_store as store
     from app.services.hitl_manager import HumanInterventionManager
     from app.services.task_lifecycle import TaskLifecycleManager
-    from app.services.universal import routing
-    from app.services.universal.runner import UniversalTaskRunner
+    from app.services.desktop_mode import run_desktop_task
 
     await database.init_db()
     user_id, session_id = f"user-e2e-{'a' if approve else 'd'}", "sess-e2e"
@@ -130,22 +129,16 @@ async def _run_demo(tmp_path, approve: bool):
     llm = ScriptedPlanner("professor@example.edu")
     text = ("Find my test report PDF, open the practice email application, prepare an email, attach the report "
             "and ask me before sending.")
-    assert routing.has_local_cues(text)
-    env = await routing.discover_environment(user_id, llm_ready=True)
-    assert env.desktop_available, env.desktop_reason
-    intent = await routing.understand(text, env, llm)
-    plan = routing.plan_route(intent, env)
-    assert plan.route == "hybrid" and not plan.blocked, plan.reason
-
-    runner = UniversalTaskRunner(llm, hitl, lifecycle, emitter=emit, stream_screenshots=False)
     seen: list = []
     stop = asyncio.Event()
     answers = {"Who should receive": "professor@example.edu",
                "Approve before": "Approve" if approve else "Deny"}
     driver = asyncio.create_task(_drive(answers, hitl, session_id, user_id, seen, stop))
     try:
-        result = await asyncio.wait_for(runner.run(user_input=text, plan=plan, task_id=f"task-{user_id}",
-                                                   session_id=session_id, user_id=user_id), timeout=240)
+        result = await asyncio.wait_for(run_desktop_task(text=text, llm=llm, hitl=hitl, lifecycle=lifecycle,
+                                                         task_id=f"task-{user_id}", session_id=session_id,
+                                                         user_id=user_id, emitter=emit, stream_screenshots=False),
+                                        timeout=240)
     finally:
         stop.set()
         await driver
@@ -174,7 +167,7 @@ async def test_email_demo_deny_sends_nothing(tmp_path):
     assert result.status == "denied", result.output
     assert "nothing was sent" in result.output.lower()
     assert not glob.glob(str(outbox / "sent-*.json")), "a denied email must not be sent"
-    assert any(e.get("type") == "task_route" and e.get("route") == "hybrid" for e in events)
+    assert any(e.get("type") == "task_route" and e.get("execution_mode") == "desktop" for e in events)
     steps = [e for e in events if e.get("type") == "task_step_completed"]
     assert any(e.get("command_type") == "attach_file" and e.get("success") for e in steps)
 

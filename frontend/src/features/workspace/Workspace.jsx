@@ -8,7 +8,7 @@ import { useApp } from '../../store/app.js';
 import { useBrowser } from '../../store/browser.js';
 import { sessionsApi, desktopApi, errorMessage } from '../../lib/api.js';
 import { sendChat, sendCancelTask, sendEmergencyStop } from '../../lib/socket.js';
-import { isActive, taskPhase } from '../../lib/taskModel.js';
+import { executionModeOf, isActive, taskPhase } from '../../lib/taskModel.js';
 import { cx, relativeTime } from '../../lib/format.js';
 import { useSpeech, setVoicePrefs, stop as stopVoice } from '../../lib/speech.js';
 import { Message, ThinkingRow } from './Message.jsx';
@@ -16,6 +16,7 @@ import { Composer } from './Composer.jsx';
 import { InterventionCard } from './InterventionCard.jsx';
 import { TaskTracker } from './TaskTracker.jsx';
 import { LiveView } from './LiveView.jsx';
+import { ModePanel } from './ModePanel.jsx';
 import { Sheet } from '../../components/ui/Sheet.jsx';
 import { Pill } from '../../components/ui/Pill.jsx';
 import { IconButton } from '../../components/ui/Button.jsx';
@@ -24,13 +25,13 @@ import { toast } from '../../components/ui/Toast.jsx';
 import { Spinner } from '../../components/ui/Spinner.jsx';
 
 const SUGGESTIONS = [
-  { icon: Mail, text: 'Find my test report PDF, open the practice email application, prepare an email, attach the report and ask me before sending' },
-  { icon: FolderOpen, text: 'Open the latest invoice in my Documents folder' },
-  { icon: FileSearch, text: 'Summarise my latest meeting notes file' },
-  { icon: AppWindow, text: 'Open Notepad and write a shopping list for the week' },
-  { icon: Search, text: 'Search the web for the best-reviewed noise-cancelling headphones under $200' },
-  { icon: Globe2, text: 'Go to wikipedia.org and summarize today’s featured article' },
-  { icon: HistoryIcon, text: 'What did I work on earlier?' },
+  { mode: 'desktop', icon: Mail, text: 'Find my test report PDF, open the practice email application, prepare an email, attach the report and ask me before sending' },
+  { mode: 'desktop', icon: FolderOpen, text: 'Open the latest invoice in my Documents folder' },
+  { mode: 'desktop', icon: FileSearch, text: 'Summarise my latest meeting notes file' },
+  { mode: 'desktop', icon: AppWindow, text: 'Open Notepad and write a shopping list for the week' },
+  { mode: 'browser', icon: Search, text: 'Search the web for the best-reviewed noise-cancelling headphones under $200' },
+  { mode: 'browser', icon: Globe2, text: 'Go to wikipedia.org and summarize today’s featured article' },
+  { mode: 'browser', icon: HistoryIcon, text: 'What did I work on earlier?' },
 ];
 
 const EMPTY = [];
@@ -109,7 +110,7 @@ export default function Workspace() {
     useApp.getState().addLocalMessage(sid, {
       id: `local-${Date.now()}`, session_id: sid, role: 'user', content: text, local: true, created_at: new Date().toISOString(),
     });
-    sendChat(sid, text, { targetEngine: mode && mode !== 'auto' ? mode : undefined });
+    sendChat(sid, text, { executionMode: mode || useApp.getState().executionMode });
   }, [navigate, setActiveSession]);
 
   // Auto-scroll when the user is near the bottom
@@ -145,9 +146,11 @@ export default function Workspace() {
             <span className={cx('size-1.5 rounded-full', browserStatus?.connected ? 'bg-signal' : hasProfile ? 'bg-amber' : 'bg-faint')} />
             {browserStatus?.connected ? 'Chrome connected' : hasProfile ? 'Chrome ready' : 'No Chrome profile'}
           </NavLink>
-          {activeTask && ['desktop', 'file', 'hybrid'].includes(activeTask.route) && (
-            <button onClick={sendEmergencyStop} title="Emergency stop: cancel every running task and refuse further actions"
-              className="flex h-9 items-center gap-1.5 rounded-full border border-danger/50 bg-danger-soft px-3 text-[12.5px] font-semibold text-danger">
+          {activeTask && (
+            <button onClick={() => { sendCancelTask(activeTask.task_id); if (executionModeOf(activeTask.executionMode || activeTask.route) === 'desktop') sendEmergencyStop(); }}
+              title="Stop now: cancel the running task and refuse any further actions"
+              aria-label="Stop the running task now"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-danger bg-danger px-3.5 text-[12.5px] font-semibold text-white shadow-sm">
               <OctagonX size={15} /> Stop
             </button>
           )}
@@ -178,7 +181,7 @@ export default function Workspace() {
               <Message key={m.id} msg={m} streaming={!!streamingIds[m.id]}
                 onRetry={m.role === 'assistant' && !activeTask ? () => {
                   const prev = messages.slice(0, i).reverse().find((x) => x.role === 'user');
-                  if (prev) onSend(prev.content);
+                  if (prev) onSend(prev.content, useApp.getState().executionMode);
                 } : undefined} />
             ))}
             {thinking && <ThinkingRow />}
@@ -226,7 +229,8 @@ function LivePanel({ tasks }) {
     <>
       <div>
         <h2 className="mb-2.5 font-sans text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">Live view</h2>
-        <LiveView />
+        <ModePanel task={current} />
+        <LiveView className="mt-3" />
       </div>
       <div>
         <h2 className="mb-2.5 font-sans text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">Current task</h2>
@@ -279,6 +283,7 @@ function ConversationList({ onPick }) {
 
 function Welcome({ hasProfile, connected }) {
   const setDraft = useApp((s) => s.setComposerDraft);
+  const mode = useApp((s) => s.executionMode);
   const [desktopOn, setDesktopOn] = useState(true);
   useEffect(() => {
     let alive = true;
@@ -289,24 +294,24 @@ function Welcome({ hasProfile, connected }) {
     <div className="my-auto py-6">
       <LogoMark size={52} animated />
       <h2 className="mt-5 text-fluid-h1 font-semibold">What should we get done?</h2>
-      <p className="mt-2 max-w-lg text-muted">Describe it like you would to a person. Direct Act decides whether to use your Chrome, an application on this PC or your files, asks before anything consequential, and shows every step here.</p>
-      {!hasProfile && (
+      <p className="mt-2 max-w-lg text-muted">Choose <strong className="font-semibold text-text">Browser</strong> or <strong className="font-semibold text-text">Desktop</strong> below, then describe the task like you would to a person. Direct Act stays in the mode you chose, asks before anything consequential, and shows every step here.</p>
+      {mode === 'browser' && !hasProfile && (
         <NavLink to="/app/browser" className="mt-5 flex items-center gap-3 rounded-[16px] border border-amber/40 bg-amber-soft p-4 text-sm">
           <AppWindow size={20} className="shrink-0 text-amber" />
           <span className="flex-1"><strong className="font-semibold">Choose a Chrome profile for browser tasks.</strong> Browser tasks need one profile you authorize.</span>
         </NavLink>
       )}
-      {!desktopOn && (
+      {mode === 'desktop' && !desktopOn && (
         <NavLink to="/app/settings#desktop" className="mt-3 flex items-center gap-3 rounded-[16px] border border-line bg-surface p-4 text-sm">
           <FolderOpen size={20} className="shrink-0 text-ember" />
-          <span className="flex-1"><strong className="font-semibold">Desktop apps and files are off.</strong> Turn them on and choose the folders Direct Act may use in Settings → Desktop &amp; files.</span>
+          <span className="flex-1"><strong className="font-semibold">Desktop mode is off.</strong> Turn it on and choose the folders Direct Act may use in Settings → Desktop &amp; files.</span>
         </NavLink>
       )}
-      {hasProfile && !connected && (
+      {mode === 'browser' && hasProfile && !connected && (
         <p className="mt-5 text-[13px] text-faint">Chrome isn’t connected yet — it opens automatically with your first browser task.</p>
       )}
       <div className="mt-6 grid gap-2 sm:grid-cols-2">
-        {SUGGESTIONS.map(({ icon: Icon, text }) => (
+        {SUGGESTIONS.filter((x) => x.mode === mode).map(({ icon: Icon, text }) => (
           <button key={text} onClick={() => { setDraft(text); document.getElementById('composer')?.focus(); }}
             className="flex items-start gap-3 rounded-[14px] border border-line bg-surface px-4 py-3 text-left text-[13.5px] text-muted transition-colors hover:border-line-strong hover:text-text">
             <Icon size={17} className="mt-0.5 shrink-0 text-ember" />
