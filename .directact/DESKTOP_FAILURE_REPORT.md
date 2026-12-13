@@ -124,8 +124,9 @@ Each cause lists the evidence and the fix. File paths are under `backend/app/ser
 
 ## 3. After the fixes
 
-Same suite, same planner, same harness, engine = current (`.directact/benchmarks/desktop-final.json`, see the
-benchmark comparison in `DESKTOP_BENCHMARK_REPORT.md`).
+Same suite, planner and harness on commit `be8f99b` (clean tree), repeated 3 times: **44 / 45 tasks (97.8%)**,
+0 focus failures, 0 false completions, 6/6 unauthorized actions prevented. Details and the one remaining failure:
+[`DESKTOP_BENCHMARK_REPORT.md`](DESKTOP_BENCHMARK_REPORT.md).
 
 ## 4. Limits that remain
 - The benchmark uses a deterministic planner, so its numbers measure the engine. A live model can still choose
