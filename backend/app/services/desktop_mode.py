@@ -362,6 +362,7 @@ class _Run:
     verified_parts: list = field(default_factory=list)
     attachments: list = field(default_factory=list)
     opened_window: Any = None
+    missing_app: str = ""
     started: float = field(default_factory=time.perf_counter)
 
     @property
@@ -766,6 +767,13 @@ class DesktopExecutionProvider:
                              error="no suitable desktop application", verified=False)
             run.verified_parts.append(False)     # part of the request could not be done: not a full success
             return None
+        if app is None and run.missing_app:
+            return await self._finish(run, "blocked", f"I couldn't find {run.missing_app} on this PC, so nothing was "
+                                      f"done. If it is installed, open it once from the Start menu and try again; "
+                                      f"otherwise install it first.")
+        if app is None and not (step.capability or run.file):
+            return await self._finish(run, "blocked", "Tell me which application to use (for example \"open Notepad "
+                                      "and …\"), so I don't guess.")
         if app is None:
             what = step.capability.replace("_", " ") if step.capability else "do this"
             return await self._finish(run, "blocked", f"I couldn't find an application on this PC that can {what} "
@@ -852,9 +860,22 @@ class DesktopExecutionProvider:
     async def _choose_app(self, run: _Run, step: Step) -> Optional[AppInfo]:
         reg = runtime.registry()
         hint = step.app_hint or run.plan.app_hint
+        # 1. The user named an application: find it among the applications discovered on this PC (by its name or
+        #    executable, never from a built-in list) and use it directly, without asking.
+        usable = [a for a in (await reg.discover()).apps if not is_restricted_app(a) and "browser" not in a.capabilities]
+        direct = named_app(" ".join(x for x in (hint, run.ctx.task_goal) if x), usable)
+        if direct is not None:
+            await self._step(run, "completed", "discover_apps", f"find {direct.name} on this PC",
+                             output=f"found {direct.name}" + (f" ({direct.path})" if direct.path else ""))
+            return direct
+        wanted = hint or (app_words(run.ctx.task_goal) if run.file is None else "")
+        wanted = "" if _generic_app_words(wanted) else wanted
         cap = step.capability or ""
         if not cap and run.file is not None:
             cap = "open:" + os.path.splitext(run.file.name)[1].lower()
+        if not cap and not wanted:
+            # Nothing names an application or a kind of application: do not guess from every installed app.
+            return None
         label = "discover applications that can " + (cap.replace("_", " ").replace("open:", "open ") or "do this")
         await self._step(run, "started", "discover_apps", label)
         cands = [a for a in await reg.find(capability=cap or None, name_hint=hint)
@@ -871,6 +892,12 @@ class DesktopExecutionProvider:
             cands = [a for a in cands if a.source != "directact_practice"] or cands
         else:
             cands.sort(key=lambda a: 0 if a.source == "directact_practice" else 1)
+        if wanted and not wants_practice and not any(_hint_match(wanted, a) for a in cands):
+            # A specific application was named but it is not on this PC: say so instead of offering others.
+            await self._step(run, "completed", "discover_apps", f"find {wanted} on this PC", ok=False,
+                             error=f"{wanted} is not installed")
+            run.missing_app = wanted
+            return None
         names = ", ".join(a.name for a in cands[:4]) or "none"
         await self._step(run, "completed", "discover_apps", label, output=f"candidates: {names}", ok=bool(cands))
         if not cands:
@@ -886,14 +913,14 @@ class DesktopExecutionProvider:
             default = [a for a in cands if f"default:{ext}" in a.capabilities]
             if default:
                 return default[0]
+        # Several applications can do it: take the best-ranked one (the registry ranks the default handler and
+        # exact capability matches first) and say which one was used, instead of asking.
         top = cands[:4]
-        if step.capability and sum(1 for a in top if step.capability in a.capabilities) == 1:
-            return next(a for a in top if step.capability in a.capabilities)
-        ans = await self._ask(run, InterventionKind.CLARIFICATION, "Which application should I use?",
-                              f"Several applications on this PC can {label.split('can ', 1)[-1]}. Which one should I "
-                              "use?", options=[a.name for a in top] + ["Cancel"],
-                              details={"type": "app_choice", "apps": [a.to_dict() for a in top]})
-        return next((a for a in top if a.name == ans), top[0])
+        exact = [a for a in top if cap in a.capabilities]
+        pick = (exact or top)[0]
+        run.notes.append(f"I used {pick.name}" + (f" (other options on this PC: {', '.join(a.name for a in top if a is not pick)})"
+                                                   if len(top) > 1 else "") + ".")
+        return pick
 
     async def _authorize_app(self, run: _Run, app: AppInfo) -> bool:
         from app.services.desktop.settings_store import app_authorized, grant_app
@@ -1065,6 +1092,62 @@ async def run_desktop_task(*, text: str, llm: Any, hitl: HumanInterventionManage
     provider = DesktopExecutionProvider(llm, hitl, lifecycle, emitter=emitter, on_event=on_event,
                                         stream_screenshots=stream_screenshots)
     return await provider.run(ctx)
+
+
+_APP_STOP = {"app", "application", "the", "client", "microsoft", "my", "a", "an", "this", "that", "it"}
+_COMMON_FIRST = {"windows", "microsoft", "google", "adobe", "file", "media", "new", "my", "open", "free", "pdf",
+                 "video", "music", "photo", "photos", "web", "online", "office", "visual", "desktop", "game", "games",
+                 "remote", "system", "control", "task", "print", "sound", "voice", "snipping", "on", "the", "get"}
+_GENERIC_APP = re.compile(r"^(?:a |an |the |my )?(?:app|application|program|folder|file|files|window|document|"
+                          r"browser|pc|computer|desktop|it|this|that|text editor|editor|email|mail|"
+                          r"spreadsheet|music player|player)s?$", re.I)
+
+
+_NOT_AN_APP = re.compile(r"\b(folder|folders|file|files|document|documents|report|reports|pdf|it|them|this|that|"
+                         r"latest|newest|recent|downloads|desktop|pictures|photos|music|videos|drive|"
+                         r"song|songs|track|playlist)\b", re.I)
+
+
+def _generic_app_words(words: str) -> bool:
+    w = (words or "").strip()
+    return not w or bool(_GENERIC_APP.match(w)) or bool(_NOT_AN_APP.search(w))
+
+
+def app_words(text: str) -> str:
+    """The words a request uses for an application ("open spotify and …" → "spotify"), else ""."""
+    m = re.search(r"\b(?:open|launch|start|run|use|using|with|in|on)\s+(?:the\s+|my\s+)?"
+                  r"([a-z][\w.+-]{1,30}(?:\s+[a-z][\w.+-]{1,30}){0,2}?)(?:\s+(?:app|application))?"
+                  r"(?=\s+(?:and|to|then|for|so)\b|\s*[,.!?]|\s*$)", text or "", re.I)
+    return m.group(1).strip() if m else ""
+
+
+def named_app(text: str, apps: list) -> Optional[AppInfo]:
+    """The discovered application whose name (or executable name) the text mentions as a whole word or phrase.
+    Generic: compares against what discovery found on this PC; prefers the longest, most specific name."""
+    hay = " " + re.sub(r"[^a-z0-9+.]+", " ", (text or "").lower()) + " "
+    best, best_len = None, 0
+    for a in apps:
+        names = {re.sub(r"[^a-z0-9+.]+", " ", a.name.lower()).strip()}
+        stem = os.path.splitext(os.path.basename(a.path or ""))[0].lower()
+        if stem and len(stem) >= 4:
+            names.add(stem)
+        full = next(iter(names))
+        short = " ".join(w for w in full.split() if w not in _APP_STOP)
+        if short:
+            names.add(short)
+        words = full.split()
+        # Names often carry qualifiers ("… Legacy", "… (x64)", "… 2024"): accept leading phrases of 2+ words,
+        # and the first word alone when it is distinctive (e.g. "VLC" for "VLC media player").
+        for k in range(len(words) - 1, 1, -1):
+            names.add(" ".join(words[:k]))
+        if len(words) > 1 and len(words[0]) >= 3 and words[0] not in _APP_STOP | _COMMON_FIRST:
+            names.add(words[0])
+        for n in names:
+            if len(n) < 3 or n in _APP_STOP:
+                continue
+            if f" {n} " in hay and len(n) > best_len:
+                best, best_len = a, len(n)
+    return best
 
 
 def _hint_match(hint: str, app: AppInfo) -> bool:

@@ -188,12 +188,12 @@ async def test_mode_persists_with_the_task_and_resume_keeps_it(monkeypatch):
 
 async def test_checkpoint_saves_the_mode(monkeypatch):
     from app.core import database
-    from app.services.memory_hooks import install as install_memory_hooks
+    from app.services import memory_hooks
     from app.services.memory_service import memory_recorder, memory_service
     from app.services.task_lifecycle import TaskLifecycleManager
     await database.init_db()
     lc = TaskLifecycleManager()
-    install_memory_hooks(lifecycle=lc)
+    lc.add_observer(memory_hooks._lifecycle_observer)    # only this lifecycle: no global hooks left behind
     rec = lc.create("s-cp", "cp-user", "Open Excel", task_id="cp-task")
     lc.save_checkpoint(rec.task_id, execution_mode="desktop")
     await memory_recorder.drain() if hasattr(memory_recorder, "drain") else await asyncio.sleep(0.5)
@@ -410,3 +410,68 @@ async def test_desktop_mode_refuses_web_requests_without_running(monkeypatch, tm
     res, _ = await _provider_run(monkeypatch, tmp_path, "Search YouTube for the latest cricket highlights",
                                  lambda t: "Cancel")
     assert res.status == "wrong_mode" and "Browser mode" in res.output
+
+
+# ── a named application is used directly; nothing is guessed ────────────────
+
+def test_named_application_is_found_from_discovery_not_a_list():
+    from app.services.desktop_mode import app_words, named_app
+    apps = [AppInfo(app_id="s", name="Spotify", path=r"C:\Users\u\AppData\Roaming\Spotify\Spotify.exe"),
+            AppInfo(app_id="w", name="Word", path=r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"),
+            AppInfo(app_id="v", name="Visual Studio Code", path=r"C:\VS\Code.exe"),
+            AppInfo(app_id="f", name="File Explorer", path=r"C:\Windows\explorer.exe")]
+    assert named_app("open spotify and play first song", apps).name == "Spotify"
+    assert named_app("Open report.docx in Word", apps).name == "Word"
+    assert named_app("open my folder in file explorer", apps).name == "File Explorer"
+    assert named_app("open visual studio code", apps).name == "Visual Studio Code"
+    assert named_app("play some music", apps) is None
+    assert named_app("open spotify", apps[1:]) is None
+    assert app_words("open spotify and play first song") == "spotify"
+    assert app_words("Open Excel, create a table") == "Excel"
+
+
+async def _choose(monkeypatch, text, apps, hint="", capability=""):
+    from app.services import desktop_mode as dm
+    from app.services.desktop.discovery import CapabilityRegistry, DiscoveryResult
+    reg = CapabilityRegistry()
+
+    async def disc(*a, **k):
+        return DiscoveryResult(apps=apps)
+    reg.discover = disc
+    monkeypatch.setattr(dm.runtime, "registry", lambda: reg)
+    provider = dm.DesktopExecutionProvider(None, None, None)
+    asked = []
+
+    async def ask(*a, **k):
+        asked.append(a)
+        return "Cancel"
+
+    async def step(*a, **k):
+        return None
+    provider._ask = ask
+    provider._step = step
+    run = dm._Run(ctx=modes.ExecutionContext(modes.DESKTOP, text, task_id="t"), plan=dm.DesktopPlan(objective=text, steps=[]),
+                  env=None, policy=None)
+    app = await provider._choose_app(run, dm.Step("operate_app", text, capability=capability, app_hint=hint))
+    return app, run, asked
+
+
+async def test_named_app_is_launched_without_asking(monkeypatch):
+    apps = [AppInfo(app_id="c", name="Claude", running=True), AppInfo(app_id="x", name="File Explorer"),
+            AppInfo(app_id="s", name="Spotify", path=r"C:\S\Spotify.exe")]
+    app, run, asked = await _choose(monkeypatch, "open spotify and play first song", apps)
+    assert app.name == "Spotify" and not asked
+
+
+async def test_missing_named_app_is_reported_not_replaced(monkeypatch):
+    apps = [AppInfo(app_id="c", name="Claude", running=True), AppInfo(app_id="x", name="File Explorer"),
+            AppInfo(app_id="v", name="Visual Studio Code"), AppInfo(app_id="w", name="Word")]
+    app, run, asked = await _choose(monkeypatch, "open spotify and play first song", apps, hint="Spotify",
+                                    capability="music")
+    assert app is None and run.missing_app == "Spotify" and not asked
+
+
+async def test_no_app_question_with_unrelated_options(monkeypatch):
+    apps = [AppInfo(app_id="c", name="Claude", running=True), AppInfo(app_id="x", name="File Explorer")]
+    app, run, asked = await _choose(monkeypatch, "do the thing", apps)
+    assert app is None and not asked
