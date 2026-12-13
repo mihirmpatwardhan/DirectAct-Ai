@@ -88,6 +88,12 @@ def _apply_compatibility_migrations(connection) -> None:
             "UPDATE browser_tasks SET environment = execution_mode WHERE environment IS NULL OR "
             "environment NOT IN ('browser', 'desktop')"))
 
+    tables = set(inspect(connection).get_table_names())
+    if "desktop_settings" in tables:
+        ds_columns = {c["name"] for c in inspect(connection).get_columns("desktop_settings")}
+        if "standard_folders" not in ds_columns:
+            connection.execute(text("ALTER TABLE desktop_settings ADD COLUMN standard_folders BOOLEAN DEFAULT 1"))
+
     _ensure_memory_fts(connection)
 
 

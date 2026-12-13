@@ -36,6 +36,7 @@ class SettingsIn(BaseModel):
     enabled: Optional[bool] = None
     allow_document_ai: Optional[bool] = None
     allow_visual_fallback: Optional[bool] = None
+    standard_folders: Optional[bool] = None
 
 
 class FolderIn(BaseModel):
@@ -80,6 +81,7 @@ async def update_settings(body: SettingsIn, user: User = Depends(get_current_use
         if not ok:
             raise HTTPException(409, f"Desktop automation can't be enabled on this computer: {reason}")
     prefs = await store.set_prefs(user.id, enabled=body.enabled, allow_document_ai=body.allow_document_ai,
+                                  standard_folders=body.standard_folders,
                                   allow_visual_fallback=False if body.allow_visual_fallback is not None else None)
     return prefs.to_dict()
 
@@ -111,7 +113,12 @@ async def revoke_app(app_id: str, user: User = Depends(get_current_user)):
 
 @router.get("/folders")
 async def folders(user: User = Depends(get_current_user)):
-    return {"folders": [_folder_dict(f) for f in await store.list_folders(user.id)]}
+    from app.services.desktop.files import known_folders
+    prefs = await store.get_prefs(user.id)
+    standard = [{"kind": k, "label": k.capitalize(), "path": p} for k, p in known_folders().items()]
+    return {"folders": [_folder_dict(f) for f in await store.list_folders(user.id)],
+            "standard_folders": standard if prefs.standard_folders else [],
+            "standard_folders_enabled": prefs.standard_folders}
 
 
 @router.post("/folders")

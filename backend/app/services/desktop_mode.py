@@ -1,9 +1,10 @@
 """
 Desktop mode — the DesktopExecutionProvider
 ===========================================
-Runs a task the user started in DESKTOP mode, entirely inside applications installed on this PC and the
-user's authorized folders. It never opens a browser and never hands work to the browser provider: if the
-request needs a website, the user is told to switch to Browser mode (execution_mode.mode_mismatch).
+Runs a task the user started in DESKTOP mode with the applications installed on this PC (any of them, the web
+browser included, operated as a desktop application through accessibility) and the user's folders: the standard
+folders the OS reports (Desktop, Documents, Downloads, Pictures, Music, Videos) plus folders the user added. It
+never hands work to the Browser-mode provider (Playwright/CDP).
 
 Layered intelligence (the model reasons, the backend decides and executes):
 
@@ -13,7 +14,7 @@ Layered intelligence (the model reasons, the backend decides and executes):
                  Without a model a deterministic understanding is used and says so.
   2. Inspect     desktop automation enabled? adapter available? authorized folders (with their paths, so the
                  planner knows where it may open and save)? which applications exist and what can they do
-                 (Start menu, file associations, Open-with lists, running windows)? Browsers are excluded.
+                 (Start menu, file associations, Open-with lists, running windows)?
   3. Choose      an application by discovered capability (never a hardcoded list), authorized by the user.
   4. Execute     file steps through the authorized file layer (find, read, summarise, organise, copy, move,
                  delete-to-Recycle-Bin — consequential ones approved), application steps through the desktop
@@ -42,7 +43,7 @@ from app.services.desktop.base import AppInfo, DesktopError
 from app.services.desktop.discovery import PRACTICE_MAIL_ID
 from app.services.desktop.files import (
     DELETE, READ, SHARE, WRITE, FileAccessPolicy, FileInfo, FileSystemProvider, SearchCriteria, human_size,
-    keywords_from, load_policy, parse_time_hint,
+    TEXT_TYPES, drives, keywords_from, known_folder_grants, known_folders, load_policy, parse_time_hint,
 )
 from app.services.desktop.policy import is_restricted_app
 from app.services.hitl_manager import HumanInterventionManager, InterventionKind, TaskTerminated
@@ -58,7 +59,8 @@ _DRAFT_ONLY = re.compile(r"\b(draft only|just (a |the )?draft|don'?t send|do not
                          r"(a )?draft|leave (it as )?(a |the )?draft)\b", re.I)
 _LATEST = re.compile(r"\b(latest|newest|most recent|last|recent)\b", re.I)
 _EDIT = re.compile(r"\b(add|append|write|edit|change|update|insert|replace|fix|correct|type|save)\b", re.I)
-FILE_OPS = ("find", "read", "summarize", "organize", "copy", "move", "delete", "rename", "create_folder")
+FILE_OPS = ("find", "read", "summarize", "organize", "copy", "move", "delete", "rename", "create_folder",
+            "create_file", "copy_files")
 APP_OPS = ("operate_app", "open_in_app")
 
 
@@ -100,13 +102,17 @@ class DesktopPlan:
     stop_before_send: bool = False
     save_as: str = ""                   # a file name the user asked to save to
     needs_web: bool = False             # the model judged that a website is required
+    # A message to send in a messaging application: {"recipient", "text" (final, in the requested language),
+    # "original", "language"}. "text" is what is sent; nothing else is.
+    message: dict = field(default_factory=dict)
     understood_by: str = "rules"
     confidence: float = 0.6
 
     def to_event(self) -> dict:
         return {"execution_mode": "desktop", "objective": self.objective, "understood_by": self.understood_by,
                 "steps": [s.to_dict() for s in self.steps], "app_hint": self.app_hint,
-                "file": self.file.__dict__ if self.file else None, "save_as": self.save_as}
+                "file": self.file.__dict__ if self.file else None, "save_as": self.save_as,
+                "message": {k: v for k, v in self.message.items() if k in ("recipient", "text", "language")}}
 
 
 @dataclass
@@ -116,7 +122,8 @@ class Environment:
     reason: str = ""
     platform: str = ""
     folders: list = field(default_factory=list)        # [{"label","path","read","write","delete","share"}]
-    apps: list = field(default_factory=list)           # AppInfo (browsers and restricted tools excluded)
+    apps: list = field(default_factory=list)           # AppInfo (restricted tools excluded)
+    drives: list = field(default_factory=list)         # [{"root","type"}]
     llm_ready: bool = False
 
     def describe(self, limit: int = 40) -> str:
@@ -129,7 +136,9 @@ class Environment:
                 break
         folders = "\n".join(f"- {f['label']}: {f['path']} [" + ",".join(k for k in ("read", "write", "delete", "share")
                                                                        if f.get(k)) + "]" for f in self.folders)
-        return ("Authorized folders (the only places files may be read or written):\n" + (folders or "- none") +
+        drives = ", ".join(f"{d['root']} ({d['type']})" for d in self.drives) or "unknown"
+        return ("Folders DirectAct may use (the only places files may be read or written):\n" + (folders or "- none") +
+                f"\nDrives: {drives}" +
                 "\nApplications on this PC and what they can do:\n" + ("\n".join(caps) or "- (none discovered)"))
 
 
@@ -142,28 +151,56 @@ INTENT_PROMPT_HEADER = ("You are the intent-understanding stage of DirectAct's D
 def intent_prompt(text: str, env: Environment) -> str:
     return (
         f"{INTENT_PROMPT_HEADER} Understand the request and propose a plan. The backend validates the plan and "
-        "executes it; you do not execute anything. Never plan browser or website steps.\n\n"
+        "executes it; you do not execute anything.\n"
+        "The user may write in English, Marathi, Hindi, Hinglish or a mix (e.g. \"WhatsApp var Rahul la message kar "
+        "ki mi 10 minutes madhe yetoy, English madhe send kar\"). Understand the meaning, not keywords.\n\n"
         f"USER REQUEST: {text}\n\nTHIS PC:\n{env.describe()}\n\n"
         "Return ONLY JSON:\n"
-        '{"objective": "one sentence", "confidence": 0.0-1.0,\n'
-        ' "needs_web": true|false  (true only if the request cannot be done without a website),\n'
+        '{"objective": "one sentence in English", "confidence": 0.0-1.0, "language": "language(s) of the request",\n'
+        ' "needs_web": true|false  (the request needs a website; it is then done in the installed web browser),\n'
         ' "recipient": "email address or person mentioned, else empty", "recipient_is_address": true|false,\n'
-        ' "app_hint": "words the user used for the application, else empty",\n'
+        ' "app_hint": "the application the user named (as they named it), else empty",\n'
         ' "save_as": "file name to save to, if the user asked to save, else empty",\n'
+        ' "message": {"recipient": "person/chat name exactly as the user said it", "original": "the message as the '
+        'user said it", "language": "language the message must be sent in", "text": "the final message to send: '
+        'translated into that language if asked (natural, same meaning and tone, no additions), else the user\'s '
+        'words"} or null  (only for chat/messaging apps; email uses prepared_content),\n'
         ' "file": {"description": "…", "keywords": ["…"], "extensions": [".pdf"], "latest": true|false, '
         '"time_hint": "today|this week|…", "folder": "sub-folder name the user mentioned, else empty"} or null,\n'
-        ' "subtasks": [{"operation": "find|read|summarize|organize|copy|move|delete|rename|create_folder|'
-        'operate_app|open_in_app", "goal": "…", "capability": "email|pdf_viewer|text_editing|documents|'
-        'spreadsheets|file_manager|images|presentations|", "app_hint": "…", "params": {}}],\n'
+        ' "subtasks": [{"operation": "find|read|summarize|organize|copy|move|delete|rename|create_folder|create_file|'
+        'copy_files|operate_app|open_in_app", "goal": "…", "capability": "email|messaging|browser|pdf_viewer|'
+        'text_editing|documents|spreadsheets|file_manager|images|presentations|media|", "app_hint": "…", '
+        '"params": {}}],\n'
         ' "prepared_content": {"subject": "…", "body": "…", "text": "…"} (text you write for the user: email '
         'subject/body, or the text to type into a document; professional, no invented names or facts),\n'
-        ' "missing_information": [{"field": "recipient", "question": "…"}],\n'
+        ' "missing_information": [{"field": "recipient|message|…", "question": "…"}],\n'
         ' "stop_before_send": true|false}\n'
-        "RULES: list subtasks in order. File work on authorized folders uses find/read/summarize/organize/copy/move/"
-        "delete/rename/create_folder (organize params: {\"extensions\": [\".pdf\"], \"into\": \"sub-folder name\"}). "
-        "Work inside an application uses operate_app with the capability the application needs. Never invent an "
-        "email address: if none was given, add it to missing_information. Keywords are words likely to appear in "
-        "the file name."
+        "RULES:\n"
+        "- List subtasks in order. Do every part of the request; never stop at opening an application.\n"
+        "- Folders: params.location is where to work: desktop | documents | downloads | pictures | music | videos | "
+        "the label of a folder listed above | \"previous\" (the folder created or used by an earlier subtask) | "
+        "empty (the user gave no place). params.path is a name or relative path inside it (\"Reports\", "
+        "\"Reports/notes.txt\"). Never invent absolute paths.\n"
+        "- create_folder params {location, path}. create_file (plain-text files only: .txt .md .csv .json .html) "
+        "params {location, path, content}. copy_files params {location (source), extensions [\".pdf\"], keywords, "
+        "into (new or existing folder name), into_location (where that folder is; empty = inside the source)}. "
+        "organize (MOVES files) params {extensions, into}. Office documents (.docx, .xlsx, .pptx) are made with "
+        "operate_app in the right application, with save_as and the folder named in the goal.\n"
+        "- When the user asks to use an application (\"open a text editor and …\", \"in Word, write …\"), do that "
+        "part with operate_app in it (capability + app_hint, save_as, the target folder in the goal, the text in "
+        "prepared_content.text); use create_file only when no application was asked for. Content the user wants "
+        "but did not dictate (\"project notes\") is written by you in prepared_content.text: short, useful, no "
+        "invented facts.\n"
+        "- Work inside an application uses operate_app with the capability it needs; app_hint is the application "
+        "the user named. A website, web search or online lookup is operate_app with capability browser.\n"
+        "- Messaging (WhatsApp, Telegram, Teams, Signal, …): one operate_app subtask with capability messaging, the "
+        "app in app_hint, and the message object filled. If the user asked for a language (\"in English\", "
+        "\"English madhe\", \"angrezi mein\"), message.text is the natural translation; otherwise keep their words. "
+        "Never invent the recipient: if none was given, add missing_information field recipient.\n"
+        "- Email: never invent an email address; if none was given, add it to missing_information.\n"
+        "- Keywords are words likely to appear in the file name. Ask (missing_information) only when something "
+        "essential is genuinely missing; never ask which application or folder when the request or this PC makes "
+        "it clear."
     )
 
 
@@ -208,11 +245,43 @@ def plan_from_model(raw: dict, text: str) -> DesktopPlan:
     except (TypeError, ValueError):
         conf = 0.7
     save_as = _safe_name(str(raw.get("save_as") or "")) or _save_name_from(text)
+    msg = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+    message = {k: " ".join(str(msg.get(k) or "").split())[:2000] for k in ("recipient", "text", "original", "language")}
+    message = message if message["text"] or message["recipient"] else {}
+    if message and not any(s.capability == "messaging" for s in steps):
+        steps = [s for s in steps if s.operation != "operate_app"] + [
+            Step("operate_app", f"Send the message to {message['recipient']}", capability="messaging",
+                 app_hint=str(raw.get("app_hint") or "")[:120])]
+    if message and not message["recipient"] and not any(m["field"] == "recipient" for m in missing):
+        missing.append({"field": "recipient", "question": "Who should I send the message to?"})
+    if message and not message["text"] and not any(m["field"] == "message" for m in missing):
+        missing.append({"field": "message", "question": "What should the message say?"})
+    if message:
+        # the email-address question does not apply to chat messages
+        missing = [m for m in missing if not (m["field"] == "recipient" and message["recipient"])]
+    # The user asked to do it in an application ("open a text editor and create notes …"): the file is made in that
+    # application, not written directly behind its back.
+    app_hint = str(raw.get("app_hint") or "")[:120]
+    if (not any(s.operation in APP_OPS for s in steps) and re.search(r"\b(open|launch|start|use|using)\b", text, re.I)
+            and (app_hint or any(s.app_hint for s in steps if s.operation == "create_file"))):
+        for i, st in enumerate(steps):
+            if st.operation == "create_file":
+                content = st.params.pop("content", None)
+                if content:
+                    prepared.setdefault("text", content)
+                name = os.path.basename(st.params.get("path", "")) or ""
+                save_as = save_as or (name if os.path.splitext(name)[1] else (name + ".txt" if name else ""))
+                steps[i] = Step("operate_app", f"{st.goal}. Type the prepared text into a new document and save it "
+                                f"as {save_as}.", capability="text_editing", app_hint=st.app_hint or app_hint,
+                                params=st.params)
+    needs_web = bool(raw.get("needs_web"))
+    if needs_web and not steps:
+        steps.append(Step("operate_app", text[:500], capability="browser", app_hint=str(raw.get("app_hint") or "")[:120]))
     return DesktopPlan(objective=str(raw.get("objective") or text)[:300], steps=steps, file=fq, recipient=recipient,
                        recipient_is_address=is_addr, app_hint=str(raw.get("app_hint") or "")[:120],
                        prepared=prepared, missing=missing,
                        stop_before_send=bool(raw.get("stop_before_send")) or bool(_DRAFT_ONLY.search(text)),
-                       save_as=save_as, needs_web=bool(raw.get("needs_web")) and not steps,
+                       save_as=save_as, needs_web=needs_web, message=message,
                        understood_by="ai", confidence=conf)
 
 
@@ -224,7 +293,22 @@ def _clean_params(p: dict) -> dict:
         out["into"] = _safe_name(str(p["into"]))
     if p.get("new_name"):
         out["new_name"] = _safe_name(str(p["new_name"]))
+    for k in ("location", "into_location"):
+        if p.get(k):
+            out[k] = " ".join(str(p[k]).split())[:260]
+    if p.get("path"):
+        out["path"] = _safe_rel(str(p["path"]))
+    if p.get("content") is not None:
+        out["content"] = str(p["content"])[:200000]
+    if isinstance(p.get("keywords"), list):
+        out["keywords"] = [str(k).lower() for k in p["keywords"] if str(k).strip()][:8]
     return out
+
+
+def _safe_rel(path: str) -> str:
+    """A relative path made only of safe names (no drive, no traversal)."""
+    parts = [_safe_name(x) for x in re.split(r"[\\/]+", (path or "").strip()) if x.strip() not in ("", ".", "..")]
+    return os.path.join(*[x for x in parts if x]) if any(parts) else ""
 
 
 def _safe_name(name: str) -> str:
@@ -269,7 +353,8 @@ def understand_with_rules(text: str) -> DesktopPlan:
         elif re.search(r"\b(open|show|edit|add|write|tell me|read)\b", t, re.I):
             steps.append(Step("operate_app", t, capability=_capability_from(t) or "open"))
     else:
-        steps.append(Step("operate_app", t, capability=_capability_from(t)))
+        cap = _capability_from(t) or ("browser" if modes._WEB_STRONG.search(t) else "")
+        steps.append(Step("operate_app", t, capability=cap))
     recipient = _EMAIL_ADDR.search(t).group(0) if _EMAIL_ADDR.search(t) else ""
     plan = DesktopPlan(objective=t, steps=steps, file=fq, recipient=recipient, recipient_is_address=bool(recipient),
                        stop_before_send=bool(_DRAFT_ONLY.search(t)), save_as=_save_name_from(t), understood_by="rules",
@@ -325,10 +410,18 @@ async def discover_environment(user_id: str, *, llm_ready: bool) -> Environment:
         env.folders = [{"label": f.label or os.path.basename(f.path) or f.path, "path": f.path, "read": f.can_read,
                         "write": f.can_write, "delete": f.can_delete, "share": f.can_share}
                        for f in await list_folders(user_id)]
+        if prefs is None or prefs.standard_folders:
+            have = {os.path.normcase(f["path"]) for f in env.folders}
+            env.folders += [{"label": g.label, "path": g.path, "read": True, "write": True, "delete": False,
+                             "share": False, "standard": True}
+                            for g in known_folder_grants() if os.path.normcase(g.path) not in have]
+    try:
+        env.drives = drives()
+    except Exception:
+        env.drives = []
     if ok and env.enabled:
         try:
-            env.apps = [a for a in (await runtime.registry().discover()).apps
-                        if "restricted" not in a.capabilities and "browser" not in a.capabilities]
+            env.apps = [a for a in (await runtime.registry().discover()).apps if "restricted" not in a.capabilities]
         except Exception as exc:
             logger.info("App discovery failed: %s", exc)
     return env
@@ -363,6 +456,8 @@ class _Run:
     attachments: list = field(default_factory=list)
     opened_window: Any = None
     missing_app: str = ""
+    allowed_apps: set = field(default_factory=set)
+    last_folder: str = ""              # the folder created or used by the last file step ("inside that folder")
     started: float = field(default_factory=time.perf_counter)
 
     @property
@@ -436,9 +531,9 @@ class DesktopExecutionProvider:
                                           "Desktop panel (or Settings → Desktop) and send the task again.")
             plan = await understand(ctx.task_goal, env, self.llm)
             run.plan = plan
-            if plan.needs_web or not plan.steps:
-                return await self._finish(run, "wrong_mode", "This looks like it needs a website, and Desktop mode "
-                                          "never opens a browser. Switch to Browser mode and send it again.")
+            if not plan.steps:
+                return await self._finish(run, "blocked", "I couldn't work out what to do on this PC. Say what you "
+                                          "want done, for example \"create a folder called Notes on my Desktop\".")
             run.policy = await load_policy(user_id) if user_id else FileAccessPolicy([])
             await self._send(session_id, {"type": "task_route", "task_id": task_id, "route": "desktop",
                                           "execution_mode": "desktop", "reason": "You chose Desktop mode.",
@@ -488,7 +583,13 @@ class DesktopExecutionProvider:
             return await self._summarize(run, step)
         if op == "organize":
             return await self._organize(run, step)
-        if op in ("copy", "move", "delete", "rename", "create_folder"):
+        if op == "create_folder":
+            return await self._create_folder(run, step)
+        if op == "create_file":
+            return await self._create_file(run, step)
+        if op == "copy_files":
+            return await self._copy_files(run, step)
+        if op in ("copy", "move", "delete", "rename"):
             return await self._file_operation(run, step)
         if op in APP_OPS:
             return await self._app(run, step)
@@ -679,19 +780,196 @@ class DesktopExecutionProvider:
                          (f" Could not move: {', '.join(failed)}." if failed else ""))
         return None
 
+    # ── folders and files: location resolution, create, write, copy (each result checked on disk) ──────────
+    def resolve_location(self, run: _Run, location: str) -> tuple[str, str]:
+        """(folder path, problem). Resolves what the user called a place against what exists on this PC right now:
+        the OS's standard folders, the folders the user added, the folder an earlier step used, or a folder of that
+        name inside them. Nothing is assumed to exist."""
+        raw = " ".join((location or "").split())
+        loc = re.sub(r"^(my|the|in|on|inside|into|to)\s+", "", raw.lower()).strip(" .\\/")
+        loc = re.sub(r"\s+(folder|directory|dir)$", "", loc)
+        known = known_folders()
+        writable = [g for g in run.policy.grants if g.write and os.path.isdir(g.path)]
+        if loc in ("previous", "last", "that", "that folder", "it", "same", "same folder", "there", "this folder",
+                   "new folder", "the new folder", "created", "above") and run.last_folder:
+            return run.last_folder, ""
+        if not loc:
+            if run.last_folder:
+                return run.last_folder, ""
+            default = known.get("documents") or (writable[0].path if writable else "")
+            return (default, "") if default else ("", "No folder is available to work in. Turn on \"Use my standard "
+                                                      "folders\" or add a folder in Settings → Desktop & files.")
+        for kind, path in known.items():
+            if loc in (kind, kind.rstrip("s"), kind + " folder"):
+                return path, ""
+        for g in run.policy.grants:
+            label = (g.label or os.path.basename(g.path)).lower()
+            if loc == label or loc == os.path.basename(g.path).lower():
+                return g.path, ""
+        if os.path.isabs(raw):
+            real = os.path.realpath(raw)
+            return (real, "") if os.path.isdir(real) else ("", f"The folder {raw} does not exist.")
+        # a folder of that name inside the folders DirectAct may use (shallow search, most specific first)
+        bases = ([run.last_folder] if run.last_folder else []) + [g.path for g in run.policy.readable_roots]
+        rel = _safe_rel(raw)
+        for base in bases:
+            cand = os.path.join(base, rel)
+            if rel and os.path.isdir(cand):
+                return os.path.realpath(cand), ""
+        target = os.path.basename(rel).lower()
+        for base in bases:
+            base_depth = base.rstrip("\\/").count(os.sep)
+            for dirpath, dirnames, _ in os.walk(base):
+                if dirpath.count(os.sep) - base_depth >= 3:
+                    dirnames[:] = []
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in
+                               ("node_modules", "appdata", "$recycle.bin", "__pycache__")]
+                for d in dirnames:
+                    if d.lower() == target:
+                        return os.path.realpath(os.path.join(dirpath, d)), ""
+        return "", f"I couldn't find a folder called \"{raw}\" in your folders."
+
+    def _target_path(self, run: _Run, step: Step) -> tuple[str, str]:
+        p = step.params
+        rel = p.get("path") or p.get("into") or p.get("new_name") or ""
+        base, problem = self.resolve_location(run, p.get("location", ""))
+        if problem:
+            return "", problem
+        if not rel:
+            return "", "Tell me the name to use."
+        return os.path.join(base, rel), ""
+
+    async def _create_folder(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
+        path, problem = self._target_path(run, step)
+        if problem:
+            return await self._finish(run, "failed", problem)
+        label = f"create the folder {path}"
+        d = run.policy.check(path, WRITE)
+        if not d.allowed:
+            return await self._finish(run, "blocked", f"I can't create {path}: {d.reason}")
+        await self._step(run, "started", "create_folder", label)
+        existed = os.path.isdir(path)
+        try:
+            await asyncio.to_thread(os.makedirs, path, exist_ok=True)
+        except OSError as exc:
+            await self._step(run, "completed", "create_folder", label, ok=False, error=str(exc))
+            return await self._finish(run, "failed", f"Creating {path} failed: {exc.strerror or exc}.")
+        ok = os.path.isdir(path)
+        await self._step(run, "completed", "create_folder", label, ok=ok, verified=ok,
+                         output=("already existed: " if existed else "created: ") + path)
+        run.verified_parts.append(ok)
+        run.last_folder = path if ok else run.last_folder
+        run.notes.append(f"The folder {os.path.basename(path)} {'already existed' if existed else 'was created'} "
+                         f"at {path} (checked on disk).")
+        return None
+
+    async def _create_file(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
+        path, problem = self._target_path(run, step)
+        if problem:
+            return await self._finish(run, "failed", problem)
+        if not os.path.splitext(path)[1]:
+            path += ".txt"
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in TEXT_TYPES:
+            return await self._finish(run, "failed", f"{os.path.basename(path)} is not a plain-text file; it has to "
+                                      "be made in its application (ask, for example, \"open Word and create …\").")
+        content = step.params.get("content")
+        if content is None:
+            content = (run.plan.prepared or {}).get("text", "")
+        d = run.policy.check(path, WRITE)
+        if not d.allowed:
+            return await self._finish(run, "blocked", f"I can't write {path}: {d.reason}")
+        label = f"create {os.path.basename(path)} in {os.path.dirname(path)}"
+        await self._step(run, "started", "create_file", label)
+        overwrite = False
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                same = fh.read() == content
+            if not same:
+                ans = await self._ask(run, InterventionKind.CONFIRMATION, "Replace the existing file?",
+                                      f"{path} already exists. Replace its content with the new text?",
+                                      options=["Replace", "Keep the existing file"], free_text=False,
+                                      details={"type": "file_operation", "operation": "overwrite",
+                                               "files": [{"name": os.path.basename(path)}]})
+                if ans != "Replace":
+                    await self._step(run, "completed", "create_file", label, ok=False, error="kept the existing file")
+                    return await self._finish(run, "denied", f"{os.path.basename(path)} already exists; I left it "
+                                              "unchanged.")
+            overwrite = True
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            await asyncio.to_thread(FileSystemProvider(run.policy).write_text, path, content, overwrite)
+        except (OSError, PermissionError) as exc:
+            await self._step(run, "completed", "create_file", label, ok=False, error=str(exc))
+            return await self._finish(run, "failed", f"Writing {path} failed: {exc}")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            ok = fh.read() == content
+        await self._step(run, "completed", "create_file", label, ok=ok, verified=ok,
+                         output=f"{path} ({len(content.encode('utf-8'))} bytes, content read back)")
+        run.verified_parts.append(ok)
+        run.last_folder = os.path.dirname(path)
+        run.notes.append(f"Created {path}" + (f" containing \"{content[:80]}\"" if content else " (empty)") +
+                         " — checked by reading it back.")
+        return None
+
+    async def _copy_files(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
+        p = step.params
+        src, problem = self.resolve_location(run, p.get("location", ""))
+        if problem:
+            return await self._finish(run, "failed", problem)
+        exts = p.get("extensions") or (run.plan.file.extensions if run.plan.file else [])
+        kws = p.get("keywords") or []
+        into = p.get("into") or p.get("path") or ""
+        if not into:
+            return await self._finish(run, "failed", "Tell me the name of the folder to copy the files into.")
+        dest_base, problem = (self.resolve_location(run, p["into_location"]) if p.get("into_location") else (src, ""))
+        if problem:
+            return await self._finish(run, "failed", problem)
+        dest = os.path.join(dest_base, into)
+        for path, op in ((src, READ), (dest, WRITE)):
+            d = run.policy.check(path, op)
+            if not d.allowed:
+                return await self._finish(run, "blocked", f"I can't use {path}: {d.reason}")
+        files = sorted(n for n in os.listdir(src) if os.path.isfile(os.path.join(src, n))
+                       and (not exts or os.path.splitext(n)[1].lower() in exts)
+                       and (not kws or any(k in n.lower() for k in kws))
+                       and run.policy.check(os.path.join(src, n), READ).allowed)
+        what = ", ".join(exts) or "matching"
+        label = f"copy {what} files from {src} into {dest}"
+        await self._step(run, "started", "copy_files", label)
+        await asyncio.to_thread(os.makedirs, dest, exist_ok=True)
+        run.last_folder = dest
+        if not files:
+            await self._step(run, "completed", "copy_files", label, output="no matching files", verified=True)
+            run.notes.append(f"There are no {what} files in {src}; I created {dest} but there was nothing to copy.")
+            run.verified_parts.append(os.path.isdir(dest))
+            return None
+        provider = FileSystemProvider(run.policy)
+        copied, skipped, failed = [], [], []
+        for n in files:
+            self._check_stop(run)
+            target = os.path.join(dest, n)
+            if os.path.exists(target) and os.path.getsize(target) == os.path.getsize(os.path.join(src, n)):
+                skipped.append(n)
+                continue
+            try:
+                await asyncio.to_thread(provider.copy, os.path.join(src, n), dest, False)
+                ok = os.path.isfile(target) and os.path.getsize(target) == os.path.getsize(os.path.join(src, n))
+                (copied if ok else failed).append(n)
+            except Exception as exc:
+                failed.append(f"{n} ({exc})")
+        ok = not failed
+        await self._step(run, "completed", "copy_files", label, ok=ok, verified=ok,
+                         output=f"copied {len(copied)}, already there {len(skipped)}", error="; ".join(failed)[:300])
+        run.verified_parts.append(ok)
+        run.notes.append(f"Copied {len(copied)} file(s) into {dest}" + (f": {', '.join(copied[:10])}" if copied else "")
+                         + (f". Already there: {', '.join(skipped[:10])}" if skipped else "")
+                         + (f". Could not copy: {', '.join(failed[:5])}" if failed else "") +
+                         ". Each copy was checked on disk (same size as the original). The originals were not changed.")
+        return None
+
     async def _file_operation(self, run: _Run, step: Step) -> Optional[DesktopModeResult]:
         op = step.operation
-        if op == "create_folder":
-            roots = [g for g in run.policy.grants if g.write and os.path.isdir(g.path)]
-            name = step.params.get("into") or step.params.get("new_name") or ""
-            if not roots or not name:
-                return await self._finish(run, "failed", "Tell me the folder name and authorize a folder with write "
-                                          "permission first.")
-            path = os.path.join(roots[0].path, name)
-            await asyncio.to_thread(os.makedirs, path, exist_ok=True)
-            run.verified_parts.append(os.path.isdir(path))
-            run.notes.append(f"Created the folder {name}.")
-            return None
         if run.file is None:
             return await self._finish(run, "failed", f"I need to know exactly which file you mean before I {op} "
                                       "it. Mention its name.")
@@ -757,12 +1035,10 @@ class DesktopExecutionProvider:
         app = await self._choose_app(run, step)
         if app is None and step.operation == "open_in_app" and run.file is not None and any(
                 s.operation in ("read", "summarize") for s in plan.steps[plan.steps.index(step) + 1:]):
-            # Nothing on this PC can show the file (browsers are never used in Desktop mode): say so plainly and
-            # continue with the parts that do not need the window.
+            # Nothing on this PC can show the file: say so plainly and continue with the parts that do not need it.
             what = step.capability.replace("_", " ") if step.capability else "application"
-            run.notes.append(f"No {what.replace('pdf viewer', 'PDF reader')} is installed on this PC (the "
-                             f"{os.path.splitext(run.file.name)[1]} default is a browser, which Desktop mode never "
-                             f"uses), so I could not open {run.file.name} in one. I read the file directly instead.")
+            run.notes.append(f"No {what.replace('pdf viewer', 'PDF reader')} is installed on this PC, so I could "
+                             f"not open {run.file.name} in one. I read the file directly instead.")
             await self._step(run, "completed", "open_in_app", f"open {run.file.name}", ok=False,
                              error="no suitable desktop application", verified=False)
             run.verified_parts.append(False)     # part of the request could not be done: not a full success
@@ -776,8 +1052,8 @@ class DesktopExecutionProvider:
                                       "and …\"), so I don't guess.")
         if app is None:
             what = step.capability.replace("_", " ") if step.capability else "do this"
-            return await self._finish(run, "blocked", f"I couldn't find an application on this PC that can {what} "
-                                      "(browsers are not used in Desktop mode)." + self._alternatives(step))
+            return await self._finish(run, "blocked", f"I couldn't find an application on this PC that can {what}."
+                                      + self._alternatives(step))
         if not await self._authorize_app(run, app):
             return await self._finish(run, "denied", f"You didn't allow me to use {app.name}, so nothing was done.")
         run.apps.append(app.name)
@@ -812,11 +1088,39 @@ class DesktopExecutionProvider:
         if open_target and step.operation != "open_in_app" and _EDIT.search(step.goal + " " + run.ctx.task_goal) \
                 and os.path.isfile(open_target):
             criteria.append(f"file_modified:{open_target}")
+        if step.params.get("path") and step.operation == "operate_app":
+            exact, problem = self._target_path(run, step)
+            if exact and not problem:
+                work_folder = os.path.dirname(exact)
+                plan.save_as = os.path.basename(exact)
         if plan.save_as:
             target = os.path.join(work_folder, plan.save_as) if work_folder else plan.save_as
             criteria.append(f"file_saved:{target}")
             prepared.setdefault("save_as", target)
         goal = step.goal
+        authorized_send: dict = {}
+        msg = plan.message or {}
+        if step.capability == "messaging" or (msg and not email):
+            who, text = msg.get("recipient", ""), msg.get("text", "")
+            prepared = {"recipient": who, "message": text}
+            goal = (f"In {app.name}, send the prepared message to {who}. Open the conversation: use the app's search "
+                    f"box to search for \"{who}\" and open the chat or contact that matches. If MORE THAN ONE chat or "
+                    f"contact matches \"{who}\", do not choose: use ask_user with the matching names as options. If "
+                    "the app shows a sign-in, QR code or 'link device' screen, use ask_user to ask the user to sign "
+                    "in. In the open conversation, type exactly the prepared message into the message box, then "
+                    + ("STOP: do not send it (the user wants a draft); finish with done."
+                       if plan.stop_before_send else
+                       "send it (Enter in the message box, or the Send button), and finish with done once the sent "
+                       "message is shown in the conversation."))
+            criteria.append(f"chat_with:{who}")
+            if not plan.stop_before_send:
+                criteria.append(f"message_sent:{text}")
+                authorized_send = {"recipient": who, "text": text}
+        elif step.capability == "browser" or "browser" in app.capabilities:
+            goal = (f"{step.goal}. Work in {app.name} like a person would: type a search or web address into its "
+                    "address/search bar and press Enter, wait for the page to load, read the results, click links "
+                    "by their visible names, and finish with done only when the page that answers the goal is "
+                    "open (its title or text shows it).")
         if email:
             goal = (f"In {app.name}, create a new email to {plan.recipient}" +
                     (f" with the subject and message prepared below, attach the file {run.file.name}" if run.file
@@ -830,7 +1134,7 @@ class DesktopExecutionProvider:
                                folders=list(run.env.folders), work_folder=work_folder,
                                open_file=open_target,
                                new_document=bool(plan.save_as) and not open_target and not email,
-                               objective=plan.objective)
+                               objective=plan.objective, authorized_send=authorized_send)
         agent = DesktopAgent(self.llm, self.hitl, self.lifecycle, runtime.executor(), emitter=self.emit,
                              max_steps=self.max_desktop_steps, stream_screenshots=self.stream_screenshots,
                              on_event=self._agent_event_hook(), is_stopped=runtime.is_stopped)
@@ -847,7 +1151,10 @@ class DesktopExecutionProvider:
         return None
 
     def _work_folder(self, run: _Run) -> str:
-        """Where new documents are saved: the folder the user named, else the first writable authorized folder."""
+        """Where new documents are saved: the folder an earlier step created/used, the folder the user named, else
+        Documents, else the first writable folder."""
+        if run.last_folder and os.path.isdir(run.last_folder):
+            return run.last_folder
         writable = [f for f in run.env.folders if f.get("write") and os.path.isdir(f["path"])]
         fq = run.plan.file
         text = run.plan.objective + " " + run.ctx.task_goal
@@ -855,6 +1162,9 @@ class DesktopExecutionProvider:
             if (f.get("label") or "").lower() in text.lower() or (fq and fq.folder and fq.folder.lower() in
                                                                  (f.get("label") or "").lower()):
                 return f["path"]
+        docs = known_folders().get("documents")
+        if docs and any(os.path.normcase(f["path"]) == os.path.normcase(docs) for f in writable):
+            return docs
         return writable[0]["path"] if writable else ""
 
     async def _choose_app(self, run: _Run, step: Step) -> Optional[AppInfo]:
@@ -862,7 +1172,7 @@ class DesktopExecutionProvider:
         hint = step.app_hint or run.plan.app_hint
         # 1. The user named an application: find it among the applications discovered on this PC (by its name or
         #    executable, never from a built-in list) and use it directly, without asking.
-        usable = [a for a in (await reg.discover()).apps if not is_restricted_app(a) and "browser" not in a.capabilities]
+        usable = [a for a in (await reg.discover()).apps if not is_restricted_app(a)]
         direct = named_app(" ".join(x for x in (hint, run.ctx.task_goal) if x), usable)
         if direct is not None:
             await self._step(run, "completed", "discover_apps", f"find {direct.name} on this PC",
@@ -879,13 +1189,13 @@ class DesktopExecutionProvider:
         label = "discover applications that can " + (cap.replace("_", " ").replace("open:", "open ") or "do this")
         await self._step(run, "started", "discover_apps", label)
         cands = [a for a in await reg.find(capability=cap or None, name_hint=hint)
-                 if not is_restricted_app(a) and "browser" not in a.capabilities]
+                 if not is_restricted_app(a)]
         if run.file is not None and step.capability in ("", "open", "pdf_viewer", "documents", "spreadsheets",
                                                         "text_editing", "images", "presentations"):
             ext = os.path.splitext(run.file.name)[1].lower()
             can_open = [a for a in cands if f"open:{ext}" in a.capabilities]
             others = [a for a in await reg.find(capability=f"open:{ext}") if a not in can_open
-                      and not is_restricted_app(a) and "browser" not in a.capabilities]
+                      and not is_restricted_app(a)]
             cands = can_open + others + [a for a in cands if a not in can_open and a not in others]
         wants_practice = bool(re.search(r"\b(practice|demo|test|sample|mock)\b", hint + " " + run.plan.objective, re.I))
         if not wants_practice:
@@ -926,7 +1236,7 @@ class DesktopExecutionProvider:
         from app.services.desktop.settings_store import app_authorized, grant_app
         if app.app_id == PRACTICE_MAIL_ID:       # bundled offline practice app: cannot send real mail
             return True
-        if not run.user_id or await app_authorized(run.user_id, app.app_id):
+        if not run.user_id or app.app_id in run.allowed_apps or await app_authorized(run.user_id, app.app_id):
             return True
         ans = await self._ask(run, InterventionKind.CONFIRMATION, f"Allow DirectAct to use {app.name}?",
                               f"To do this I need to open and operate {app.name}. I only read its on-screen controls "
@@ -937,11 +1247,24 @@ class DesktopExecutionProvider:
                f"{app.name}: {ans}")
         if ans == "Always allow":
             await grant_app(run.user_id, app.app_id, app.name)
+        if ans in ("Allow once", "Always allow"):
+            run.allowed_apps.add(app.app_id)         # once per task, not once per step
         return ans in ("Allow once", "Always allow")
 
     async def _resolve_missing(self, run: _Run) -> None:
         plan = run.plan
         for item in list(plan.missing):
+            if plan.message and item.get("field") in ("recipient", "message"):
+                f = item["field"]
+                ans = await self._ask(run, InterventionKind.MISSING_INFORMATION,
+                                      "Who should get the message?" if f == "recipient" else "What should it say?",
+                                      item.get("question") or ("Who should I send it to?" if f == "recipient"
+                                                               else "What should the message say?"),
+                                      options=["Cancel"], details={"type": "missing_information", "field": f})
+                plan.message["recipient" if f == "recipient" else "text"] = " ".join(ans.split())[:2000]
+                plan.missing.remove(item)
+                self._record(run, "user_decision", f"{f.capitalize()} provided by you", {"field": f})
+                continue
             if item.get("field") != "recipient":
                 continue
             hint = f" ({plan.recipient})" if plan.recipient and not plan.recipient_is_address else ""

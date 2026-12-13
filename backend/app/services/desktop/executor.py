@@ -267,9 +267,24 @@ class DesktopExecutor:
     async def _type(self, action, state, snap, append: bool) -> ExecResult:
         snap, el = await self.resolve(action, state, snap, roles={"Edit", "ComboBox", "Document", "Custom", "Pane",
                                                                   "DataItem"})
-        await self.check_document(state, snap)
         text = action.text
-        state.typed.append(text)
+        file_name_box_ = bool(_FILE_NAME_LABEL.search(el.display_name or "")) and el.role in ("Edit", "ComboBox")
+        if not file_name_box_:
+            await self.check_document(state, snap)
+        if file_name_box_:
+            # The file-name box of an Open/Save dialog: enter the name the way the dialog accepts it (some dialogs
+            # keep their own suggestion when only the Value pattern is set), then read it back. Confirming stays a
+            # separate step.
+            await self.adapter.set_value(snap, el.ref, text)
+            if await self.adapter.focus_window(snap.window.handle):
+                await self.adapter.focus_element(snap, el.ref)
+                await self.adapter.send_keys(snap.window.handle, "^a" + _escape_keys(text))
+            got = await self.adapter.get_value(snap, el.ref)
+            if got is not None and norm(got.strip('"')) != norm(text.strip('"')):
+                raise DesktopError(DesktopErrorKind.VERIFICATION_FAILED, "The file name box did not accept the name.")
+            return ExecResult(f"entered the file name {text}", verified=True)
+        if not (snap.window.is_dialog or _FILE_NAME_LABEL.search(el.display_name or "")):
+            state.typed.append(text)    # content of the task document (not a dialog's file name or search box)
         if el.role == "DataItem":
             # A grid cell: its Value pattern reports a new value without committing it to the workbook, so enter
             # it like a user does — make it the current cell, type into the verified foreground window, Enter —
@@ -468,8 +483,11 @@ class DesktopExecutor:
         dialog = await self.find_file_dialog(state, timeout=3)
         if dialog is None:
             raise DesktopError(DesktopErrorKind.WINDOW_NOT_FOUND, "No Open/Save file dialog is open.")
-        name = await self.fill_file_dialog(dialog, action.path, state, getattr(action, "purpose", "open"))
-        if getattr(action, "purpose", "open") == "save":
+        purpose = getattr(action, "purpose", "open")
+        if purpose != "save" and re.search(r"\bsave\b", dialog.title or "", re.I):
+            purpose = "save"          # the dialog itself is a Save dialog, whatever the planner said
+        name = await self.fill_file_dialog(dialog, action.path, state, purpose)
+        if purpose == "save":
             # The document now has this name: it is still the task's own document.
             state.document = os.path.splitext(os.path.basename(action.path))[0]
             if os.path.exists(action.path):
@@ -539,7 +557,8 @@ class DesktopExecutor:
             for w in reversed(await self.adapter.list_windows()):
                 if pids and w.process_id not in pids:
                     continue
-                if w.class_name == "#32770" or re.search(r"\b(open|attach|insert|choose|select|browse|upload|save)\b",
+                # Standard dialogs, dialogs titled like one, and untitled same-app panes (Office's Save pane)
+                if w.class_name == "#32770" or not (w.title or "").strip() or re.search(r"\b(open|attach|insert|choose|select|browse|upload|save)\b",
                                                          w.title or "", re.I):
                     try:
                         s = await self.adapter.snapshot(w.handle, 400)
@@ -684,12 +703,24 @@ class DesktopExecutor:
                 raise DesktopError(DesktopErrorKind.FOCUS_LOST, f"Could not bring {app.name} to the front to "
                                                                 "create a new document.")
             await self.adapter.send_keys(w.handle, "^n")       # opens a new document; never edits the current one
+        tabs_before = sum(1 for e in snap.elements if e.role == "TabItem")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self._check_cancel(state)
             await asyncio.sleep(0.4)
+            more_tabs = False
+            if state.reused_window:
+                try:
+                    s2 = await self.adapter.snapshot(w.handle, 300)
+                    editors = [e for e in s2.elements if e.role in ("Document", "Edit") and not e.is_password]
+                    # one more tab, or the document now shown is empty (typing there cannot touch the user's work)
+                    more_tabs = (bool(tabs_before) and sum(1 for e in s2.elements if e.role == "TabItem") > tabs_before) \
+                        or (bool(editors) and all(not (e.value or "").strip() for e in editors))
+                except DesktopError:
+                    pass
             for x in await self.adapter.list_windows(include_owned=False):
-                same_window_ok = x.handle == w.handle and (not state.reused_window or x.title != w.title)
+                # A tabbed window whose title already read "Untitled": a NEW tab (one more tab) is the new document.
+                same_window_ok = x.handle == w.handle and (not state.reused_window or x.title != w.title or more_tabs)
                 if (same_window_ok or x.handle not in before) and _window_belongs(x, app) \
                         and looks_new_document(x.title):
                     state.window = x

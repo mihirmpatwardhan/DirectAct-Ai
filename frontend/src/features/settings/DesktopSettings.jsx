@@ -28,6 +28,7 @@ const TAG_LABEL = {
 export function DesktopSettings({ Section, Toggle }) {
   const [status, setStatus] = useState(null);
   const [folders, setFolders] = useState([]);
+  const [standard, setStandard] = useState([]);
   const [apps, setApps] = useState(null);
   const [granted, setGranted] = useState([]);
   const [path, setPath] = useState('');
@@ -39,6 +40,7 @@ export function DesktopSettings({ Section, Toggle }) {
     try {
       const [s, f, g] = await Promise.all([desktopApi.status(), desktopApi.folders(), desktopApi.authorizedApps()]);
       setStatus(s); setFolders(f); setGranted(g);
+      desktopApi.standardFolders().then(setStandard).catch(() => setStandard([]));
     } catch (e) { setStatus({ error: errorMessage(e) }); }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -55,6 +57,12 @@ export function DesktopSettings({ Section, Toggle }) {
   const setDocAi = async (v) => {
     try { const p = await desktopApi.update({ allow_document_ai: v }); setStatus((s) => ({ ...s, ...p })); }
     catch (e) { toast(errorMessage(e), 'bad'); }
+  };
+  const setStandardFolders = async (v) => {
+    try {
+      const p = await desktopApi.update({ standard_folders: v }); setStatus((s) => ({ ...s, ...p }));
+      setStandard(await desktopApi.standardFolders());
+    } catch (e) { toast(errorMessage(e), 'bad'); }
   };
   const addFolder = async (e) => {
     e.preventDefault();
@@ -120,6 +128,17 @@ export function DesktopSettings({ Section, Toggle }) {
           <p className="text-[13px] text-muted">For summaries of local files. When off, Direct Act asks each time before any file content leaves this PC.</p>
         </div>
         <Toggle id="doc-ai" label="Document AI consent" checked={!!status?.allow_document_ai} onChange={setDocAi} />
+      </div>
+
+      <div className={row}>
+        <div className="min-w-0 flex-1">
+          <label htmlFor="std-folders" className="font-medium">Use my standard folders</label>
+          <p className="text-[13px] text-muted">
+            Desktop, Documents, Downloads, Pictures, Music and Videos, as Windows reports them (OneDrive folders included): Direct Act can find, open, create and copy files there. Deleting still needs a per-folder permission.
+            {standard.length > 0 && <> Found: {standard.map((f) => f.label).join(', ')}.</>}
+          </p>
+        </div>
+        <Toggle id="std-folders" label="Standard folders" checked={status?.standard_folders !== false} onChange={setStandardFolders} />
       </div>
 
       <div className="mt-4 rounded-ctl bg-raised px-3.5 py-3 text-[13px] text-muted">

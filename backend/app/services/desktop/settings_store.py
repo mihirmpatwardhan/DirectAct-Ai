@@ -16,10 +16,11 @@ class DesktopPrefs:
     enabled: bool = False
     allow_visual_fallback: bool = False
     allow_document_ai: bool = False
+    standard_folders: bool = True     # Desktop, Documents, Downloads, Pictures, Music, Videos: read + write
 
     def to_dict(self) -> dict:
         return {"enabled": self.enabled, "allow_visual_fallback": self.allow_visual_fallback,
-                "allow_document_ai": self.allow_document_ai}
+                "allow_document_ai": self.allow_document_ai, "standard_folders": self.standard_folders}
 
 
 async def get_prefs(user_id: str) -> DesktopPrefs:
@@ -28,7 +29,8 @@ async def get_prefs(user_id: str) -> DesktopPrefs:
         if row is None:
             return DesktopPrefs()
         return DesktopPrefs(enabled=bool(row.enabled), allow_visual_fallback=bool(row.allow_visual_fallback),
-                            allow_document_ai=bool(row.allow_document_ai))
+                            allow_document_ai=bool(row.allow_document_ai),
+                            standard_folders=row.standard_folders is not False)
 
 
 async def set_prefs(user_id: str, **changes) -> DesktopPrefs:
@@ -37,7 +39,7 @@ async def set_prefs(user_id: str, **changes) -> DesktopPrefs:
         if row is None:
             row = DesktopSettings(user_id=user_id)
             db.add(row)
-        for k in ("enabled", "allow_visual_fallback", "allow_document_ai"):
+        for k in ("enabled", "allow_visual_fallback", "allow_document_ai", "standard_folders"):
             if changes.get(k) is not None:
                 setattr(row, k, bool(changes[k]))
         row.updated_at = datetime.utcnow()

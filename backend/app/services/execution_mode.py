@@ -158,12 +158,8 @@ def mode_mismatch(text: str, mode: str) -> Optional[MismatchAdvice]:
                               "and Browser mode only works inside your selected browser. Switch to Desktop at the top "
                               "of the message box and send it again. (Uploading a file to a website stays in Browser "
                               "mode.)")
-    if mode == DESKTOP and web and not local:
-        site = _WEB_STRONG.search(t).group(0)
-        return MismatchAdvice(BROWSER, f"it asks for \"{site}\", which is on the web",
-                              f"This needs Browser mode: it refers to \"{site}\", which is a website. Desktop mode "
-                              "works only with applications installed on this PC and never opens a browser. Switch "
-                              "to Browser at the top of the message box and send it again.")
+    # Desktop mode handles website requests itself by operating the browser installed on this PC as a desktop
+    # application (through accessibility), so there is no Desktop → Browser redirect.
     if mode == BROWSER and local and web and not _WEB_UPLOAD.search(t):
         app = _LOCAL_APP_STRONG.search(t).group(0)
         return MismatchAdvice(DESKTOP, "it combines a website with a desktop application",

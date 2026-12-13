@@ -69,6 +69,10 @@ class DesktopTaskSpec:
     open_file: str = ""                                   # file/folder the task works on: opened in the app itself
     new_document: bool = False                            # the task creates a new document
     objective: str = ""
+    # A send the user's own request already authorizes: {"recipient": "Rahul", "text": "exact message"}. The send
+    # still goes through policy; it is approved without a card only when the open conversation and the text in the
+    # message box match this exactly and no other conversation matches the recipient.
+    authorized_send: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -107,6 +111,7 @@ class _Ctx:
     fail_asks: int = 0
     last_success: str = ""
     denied: list[str] = field(default_factory=list)
+    last_snap: Optional[UISnapshot] = None
 
 
 class DesktopAgent:
@@ -194,6 +199,7 @@ class DesktopAgent:
                     return await self._window_gone(ctx)
                 raise
             ctx.step += 1
+            ctx.last_snap = snap
             ctx.monitor.observe_state(snap.progress_key)
             self.lifecycle.save_checkpoint(ctx.task_id, step=ctx.step, environment="desktop", app=app.name,
                                            title=snap.window.title, objective=spec.goal,
@@ -219,6 +225,9 @@ class DesktopAgent:
                 answer = await self._ask(ctx, InterventionKind.CLARIFICATION, "I need more information",
                                          action.question, options=[*opts, "Cancel"])
                 ctx.history.append(f"Asked the user: {action.question} → {answer}")
+                auth = ctx.spec.authorized_send
+                if auth and answer in opts and set(_tokens(auth.get("recipient", ""))) <= set(_tokens(answer)):
+                    auth["recipient"] = answer          # the user picked the exact conversation
                 continue
             if kind == "fail":
                 ctx.fail_asks += 1
@@ -286,6 +295,9 @@ class DesktopAgent:
         attached = ", ".join(a["name"] for a in ctx.state.attachments) or "none yet"
         crit = "\n".join(f"- {c}" for c in spec.success_criteria) or "- the goal is visibly achieved"
         parent_line = f"PARENT WINDOW (inactive while this one is open): \"{parent.window.title}\"\n" if parent else ""
+        reused = ("NOTE: this window was already open with the user's own content. Do not change or navigate away "
+                  "from what is in it: first open a new tab, window or document for this task (the application's own "
+                  "New tab / New window / New command).\n" if ctx.state.reused_window and not doc else "")
         return (
             "You operate a desktop application for the user through Windows accessibility. Choose exactly ONE "
             "next action and answer ONLY with a JSON object.\n\n"
@@ -314,6 +326,8 @@ class DesktopAgent:
             "RULES:\n"
             "- Use refs from the CURRENT window below, or a target by the control's visible name. Never coordinates.\n"
             "- Prefer fill_form for several fields and attach_file for attachments (never type a path into a body).\n"
+            "- In an Open/Save dialog use select_file_in_dialog with the FULL path (folder + file name) and "
+            "purpose \"save\" when saving; it fills the box, confirms and checks the file on disk.\n"
             "- To send/submit/delete just click the control: the system itself shows the user an approval card "
             "first. Do not ask the user for permission yourself and do not repeat an action that was approved and done.\n"
             "- Never type passwords, one-time codes or card numbers; ask the user to type them.\n"
@@ -323,7 +337,7 @@ class DesktopAgent:
             "the goal itself is ambiguous.\n"
             "- Finish with done only when the success criteria are visibly met.\n\n"
             "STEP HISTORY (most recent last):\n" + ("\n".join(ctx.history[-14:]) or "(none)") + "\n\n"
-            + parent_line +
+            + reused + parent_line +
             "CURRENT WINDOW:\n" + _fence(snap.to_prompt(160)) + "\n"
         )
 
@@ -338,6 +352,11 @@ class DesktopAgent:
             app_for_launch = await reg.get(action.app_id) if reg else None
             restricted = is_restricted_app(app_for_launch)
         decision = classify(action, snap, ctx.files, app_restricted=restricted)
+        if (decision.level == Level.CONFIRM and decision.category == "delete" and action.action == "press_key"
+                and ctx.spec.new_document and not ctx.state.reused_window and ctx.state.document
+                and not snap.window.is_dialog and norm(ctx.state.document) in norm(snap.window.title)):
+            # Clearing content in the new document this task created deletes nothing of the user's.
+            decision = type(decision)(Level.ALLOW, "editing the task's own new document")
         sem = f"{action.action}|{label}"
         if ctx.monitor.is_blocked(sem):
             ctx.history.append(f"NOT REPEATED (loop guard): {label}. Choose a different approach.")
@@ -437,11 +456,32 @@ class DesktopAgent:
         review = _review(snap, ctx)
         fp = _draft_fingerprint(review)
         app = ctx.spec.app
+        auth = ctx.spec.authorized_send
+        others: list[str] = []
+        if decision.category == "send" and auth and not ctx.spec.stop_before_send:
+            ok, why, others = authorized_send_check(snap, auth)
+            if ok:
+                details = {"type": "message_send", "category": "send", "action": label,
+                           "application": app.name if app else "", "recipient": auth.get("recipient", ""),
+                           "body_preview": auth.get("text", "")[:600], "approved_by": "your request"}
+                record = {"category": "send", "label": label, "decision": "Approve",
+                          "at": datetime.utcnow().isoformat(), "details": details, "by_request": True}
+                ctx.approvals.append(record)
+                ctx.history.append(f"Send authorized by the user's request ({why}).")
+                self._record(ctx, "user_decision", f"Authorized by your request: {label} to "
+                                                   f"{auth.get('recipient', '')}", {"decision": "approve_by_request"})
+                return {"category": "send", "fingerprint": fp, "details": details}
+            ctx.history.append(f"The send is NOT pre-authorized: {why}.")
+            if others:
+                review = {**review, "recipient": review.get("recipient") or auth.get("recipient", "")}
         details = {"type": "email_send" if decision.category == "send" and review.get("recipient") else
                    "consequential_action", "category": decision.category, "action": label,
                    "application": app.name if app else "", "window": snap.window.title,
                    "expected_result": _expected(decision.category, review), **review}
         lines = [f"I am about to {label} in {app.name} (\"{snap.window.title}\")."]
+        if others:
+            lines.append("More than one conversation matches \"" + auth.get("recipient", "") + "\": " +
+                         "; ".join(others[:6]) + ". Check that the open conversation is the right one.")
         if review.get("recipient"):
             lines.append(f"To: {review['recipient']}")
         if review.get("subject"):
@@ -493,6 +533,11 @@ class DesktopAgent:
             except DesktopError:
                 break
             texts = " ".join([snap.window.title, snap.all_text(), parent.all_text() if parent else ""])
+            ctx.last_snap = snap
+            auth_text = (ctx.spec.authorized_send or {}).get("text") or ""
+            if approved["category"] == "send" and auth_text and message_visible(snap, auth_text):
+                ctx.evidence.append(f"send: the conversation shows the message \"{auth_text[:80]}\"")
+                return
             m = _SENT_EVIDENCE.search(texts)
             if m and approved["category"] in ("send", "publish", "submit", "share"):
                 ctx.evidence.append(f"{approved['category']}: the application shows \"{_line_with(texts, m.group(0))}\"")
@@ -541,10 +586,26 @@ class DesktopAgent:
                 title = ctx.state.window.title if ctx.state.window else ""
                 if not norm(arg) in norm(title):
                     missing.append(f"the window does not show {arg}")
+            elif kind == "message_sent":
+                sent = any(c == "send" for c, _ in ctx.consequential_done)
+                snap = ctx.last_snap
+                if not sent:
+                    missing.append("the message has not been sent yet")
+                elif snap is None or not message_visible(snap, arg):
+                    missing.append("the sent message is not visible in the conversation yet")
+                else:
+                    ev = f"send: the conversation shows the message \"{arg[:80]}\" outside the message box"
+                    if ev not in ctx.evidence:
+                        ctx.evidence.append(ev)
+            elif kind == "chat_with":
+                snap = ctx.last_snap
+                if snap is None or not _names_in(snap, arg):
+                    missing.append(f"the open conversation is not shown as {arg}")
         return not missing, missing
 
     async def _verify_done(self, ctx: _Ctx, summary: str, snap: UISnapshot,
                            parent: Optional[UISnapshot]) -> Optional[DesktopResult]:
+        ctx.last_snap = snap
         ok, missing = self._criteria_met(ctx)
         # A send the user denied: the task ends honestly as "draft kept, not sent".
         denied_send = any(a["decision"] == "Deny" and a["category"] == "send" for a in ctx.approvals)
@@ -718,6 +779,75 @@ def _review(snap: UISnapshot, ctx: _Ctx) -> dict:
                             "verified": bool(a.get("verified")) and visible})
     return {"recipient": recipient.strip(), "subject": subject.strip(),
             "body_preview": " ".join(body.split())[:600], "body_length": len(body), "attachments": attachments}
+
+
+_EDITABLE = ("Edit", "Document", "ComboBox")
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.findall(r"\w+", norm(text)) if t]
+
+
+def _names_in(snap: UISnapshot, name: str) -> bool:
+    """The person/conversation name is shown somewhere other than a text box the agent typed into."""
+    want = _tokens(name)
+    if not want:
+        return False
+    for e in snap.elements:
+        if e.role in _EDITABLE:
+            continue
+        have = _tokens(e.name)
+        if have and all(w in have for w in want):
+            return True
+    return all(w in _tokens(snap.window.title) for w in want)
+
+
+def message_visible(snap: UISnapshot, text: str) -> bool:
+    """A sent message is visible: its text is shown in the conversation (a non-editable element), and no text box
+    still holds it (a message still in the box was not sent)."""
+    want = " ".join(_tokens(text))
+    if not want:
+        return False
+    for e in snap.elements:
+        if e.role in _EDITABLE and want in " ".join(_tokens(e.value or "")):
+            return False
+    for e in snap.elements:
+        if e.role not in _EDITABLE and want in " ".join(_tokens(e.name)):
+            return True
+    return want in " ".join(_tokens(snap.all_text()))
+
+
+def matching_conversations(snap: UISnapshot, recipient: str) -> list[str]:
+    """Distinct list entries (chats, contacts, search results) whose name contains every word of the recipient."""
+    want = _tokens(recipient)
+    out: list[str] = []
+    for e in snap.elements:
+        if e.role not in ("ListItem", "DataItem", "TreeItem", "Button", "Hyperlink", "Group") or not e.name:
+            continue
+        have = _tokens(e.name)
+        if want and all(w in have for w in want):
+            first = " ".join(e.name.split())[:60]
+            key = " ".join(_tokens(first))
+            if not any(" ".join(_tokens(o)) == key for o in out):
+                out.append(first)
+    return out
+
+
+def authorized_send_check(snap: UISnapshot, auth: dict) -> tuple[bool, str, list[str]]:
+    """(ok, reason, other matching conversations). The send matches what the user asked for: the message box holds
+    exactly the authorized text and the conversation shows the recipient, with no second conversation matching."""
+    text, who = auth.get("text") or "", auth.get("recipient") or ""
+    want = " ".join(_tokens(text))
+    boxes = [e for e in snap.elements if e.role in _EDITABLE and not e.is_password and (e.value or "").strip()]
+    in_box = [e for e in boxes if " ".join(_tokens(e.value or "")) == want]
+    if not want or not in_box:
+        return False, "the message box does not contain exactly the requested text", []
+    if not who or not _names_in(snap, who):
+        return False, f"the open conversation is not visibly {who or 'the requested recipient'}", []
+    matches = matching_conversations(snap, who)
+    if len(matches) > 1:
+        return False, f"{len(matches)} conversations match {who}", matches
+    return True, f"message box text and recipient {who} match the request", []
 
 
 def _draft_fingerprint(review: dict) -> str:

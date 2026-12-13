@@ -89,6 +89,7 @@ export const desktopApi = {
   authorizedApps: () => http.get('/desktop/apps/authorized').then((r) => r.data.apps),
   revokeApp: (id) => http.delete(`/desktop/apps/authorized/${encodeURIComponent(id)}`).then((r) => r.data),
   folders: () => http.get('/desktop/folders').then((r) => r.data.folders),
+  standardFolders: () => http.get('/desktop/folders').then((r) => r.data.standard_folders || []),
   addFolder: (body) => http.post('/desktop/folders', body).then((r) => r.data),
   updateFolder: (id, patch) => http.patch(`/desktop/folders/${id}`, patch).then((r) => r.data),
   removeFolder: (id) => http.delete(`/desktop/folders/${id}`).then((r) => r.data),

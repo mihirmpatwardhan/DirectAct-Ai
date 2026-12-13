@@ -86,9 +86,9 @@ def test_browser_mode_explains_desktop_requests(text):
 
 @pytest.mark.parametrize("text", ["Search YouTube for cricket highlights", "open https://example.com",
                                   "find flights on makemytrip.com"])
-def test_desktop_mode_explains_web_requests(text):
-    adv = modes.mode_mismatch(text, modes.DESKTOP)
-    assert adv is not None and adv.needed_mode == modes.BROWSER and "never opens a browser" in adv.message
+def test_desktop_mode_takes_web_requests_itself(text):
+    # Desktop mode operates the installed browser as a desktop application, so it no longer redirects.
+    assert modes.mode_mismatch(text, modes.DESKTOP) is None
 
 
 @pytest.mark.parametrize("text", ["Upload my resume to the job application on naukri.com",
@@ -367,6 +367,13 @@ async def _provider_run(monkeypatch, tmp_path, text, answers):
         return FileAccessPolicy([FolderPermission(path=str(tmp_path), read=True, write=True, label="Work")])
     monkeypatch.setattr(dm, "discover_environment", env)
     monkeypatch.setattr(dm, "load_policy", pol)
+    from app.services.desktop.discovery import CapabilityRegistry, DiscoveryResult
+    reg = CapabilityRegistry()
+
+    async def no_apps(*a, **k):
+        return DiscoveryResult(apps=[])
+    reg.discover = no_apps
+    monkeypatch.setattr(dm.runtime, "registry", lambda: reg)     # no real applications in these tests
     events = []
 
     async def emit(sid, p):
@@ -406,10 +413,12 @@ async def test_desktop_mode_organizes_files_with_approval(monkeypatch, tmp_path)
     assert all(e.get("execution_mode", "desktop") == "desktop" for e in events if "execution_mode" in e)
 
 
-async def test_desktop_mode_refuses_web_requests_without_running(monkeypatch, tmp_path):
+async def test_desktop_mode_uses_the_installed_browser_for_web_requests(monkeypatch, tmp_path):
+    # No browser is discovered in this test environment: the request is handled in Desktop mode (no redirect to
+    # Browser mode) and fails honestly because no application can do it.
     res, _ = await _provider_run(monkeypatch, tmp_path, "Search YouTube for the latest cricket highlights",
                                  lambda t: "Cancel")
-    assert res.status == "wrong_mode" and "Browser mode" in res.output
+    assert res.status == "blocked" and "Browser mode" not in res.output, res.output
 
 
 # ── a named application is used directly; nothing is guessed ────────────────

@@ -231,8 +231,13 @@ async def test_desktop_routes_folder_validation(tmp_path):
             r = await c.patch(f"/api/v1/desktop/folders/{fid}", json={"delete": True})
             assert r.json()["delete"] is True
             (tmp_path / "Quarterly report.pdf").write_bytes(b"%PDF")
+            # only the folder added here (the user's real standard folders are switched off for this test)
+            r = await c.put("/api/v1/desktop/settings", json={"standard_folders": False})
+            assert r.json()["standard_folders"] is False
             r = await c.get("/api/v1/desktop/files/search", params={"q": "quarterly report"})
             assert [f["name"] for f in r.json()["files"]] == ["Quarterly report.pdf"]
+            r = await c.get("/api/v1/desktop/folders")
+            assert r.json()["standard_folders"] == [] and r.json()["standard_folders_enabled"] is False
             r = await c.get("/api/v1/desktop/status")
             assert r.status_code == 200 and r.json()["visual_fallback_supported"] is False
             r = await c.post("/api/v1/desktop/emergency-stop")

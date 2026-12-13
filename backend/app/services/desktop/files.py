@@ -488,6 +488,100 @@ def parse_time_hint(text: str) -> Optional[float]:
     return None
 
 
+# ── the user's standard folders, discovered from the OS (never from a fixed path) ─────────────────────────
+# Windows Known Folder IDs: the shell resolves them, including OneDrive / redirected / renamed folders.
+_KNOWN_FOLDER_IDS = {
+    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+}
+_XDG_KEYS = {"desktop": "DESKTOP", "documents": "DOCUMENTS", "downloads": "DOWNLOAD", "pictures": "PICTURES",
+             "music": "MUSIC", "videos": "VIDEOS"}
+
+
+def _windows_known_folder(guid: str) -> Optional[str]:
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    u = uuid.UUID(guid)
+    g = GUID(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+    out = ctypes.c_wchar_p()
+    try:
+        rc = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out))
+        if rc != 0 or not out.value:
+            return None
+        return out.value
+    finally:
+        if out:
+            ctypes.windll.ole32.CoTaskMemFree(out)
+
+
+def _xdg_folder(key: str) -> Optional[str]:
+    try:
+        import subprocess
+        v = subprocess.run(["xdg-user-dir", _XDG_KEYS[key]], capture_output=True, text=True, timeout=3).stdout.strip()
+        if v and os.path.realpath(v) != os.path.realpath(os.path.expanduser("~")):
+            return v
+    except Exception:
+        pass
+    guess = os.path.join(os.path.expanduser("~"), key.capitalize())
+    return guess if os.path.isdir(guess) else None
+
+
+_known_cache: dict[str, str] = {}
+
+
+def known_folders(refresh: bool = False) -> dict[str, str]:
+    """{kind: path} for the user's Desktop, Documents, Downloads, Pictures, Music and Videos folders that exist,
+    as the operating system reports them right now."""
+    if _known_cache and not refresh:
+        return dict(_known_cache)
+    found = {}
+    for kind, guid in _KNOWN_FOLDER_IDS.items():
+        try:
+            path = _windows_known_folder(guid) if sys.platform == "win32" else _xdg_folder(kind)
+        except Exception:
+            path = None
+        if path and os.path.isdir(path) and not is_sensitive(path):
+            found[kind] = os.path.realpath(path)
+    _known_cache.clear()
+    _known_cache.update(found)
+    return dict(found)
+
+
+def known_folder_grants() -> list[FolderPermission]:
+    """The standard folders as grants: read and write. Deleting is not included (it stays a separate, per-folder
+    permission), and every sensitive-location rule still applies inside them."""
+    return [FolderPermission(path=p, read=True, write=True, delete=False, share=False, label=kind.capitalize(),
+                             grant_id=f"known:{kind}") for kind, p in known_folders().items()]
+
+
+def drives() -> list[dict]:
+    """Drives that are present now (fixed, removable, network), for describing the PC to the planner."""
+    out = []
+    if sys.platform == "win32":
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        kinds = {2: "removable", 3: "fixed", 4: "network", 5: "cd", 6: "ram"}
+        for i in range(26):
+            if mask & (1 << i):
+                root = f"{chr(65 + i)}:\\"
+                t = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+                if t in kinds and os.path.isdir(root):
+                    out.append({"root": root, "type": kinds[t]})
+    else:
+        out.append({"root": "/", "type": "fixed"})
+    return out
+
+
 async def load_policy(user_id: str) -> FileAccessPolicy:
     """Folder grants for this user from the database + DirectAct's own download folder."""
     from sqlalchemy import select
@@ -499,6 +593,13 @@ async def load_policy(user_id: str) -> FileAccessPolicy:
         for r in rows:
             grants.append(FolderPermission(path=r.path, read=r.can_read, write=r.can_write, delete=r.can_delete,
                                            share=r.can_share, label=r.label, grant_id=r.id))
+    try:
+        from app.services.desktop.settings_store import get_prefs
+        if (await get_prefs(user_id)).standard_folders:
+            have = {os.path.normcase(os.path.realpath(g.path)) for g in grants}
+            grants += [g for g in known_folder_grants() if os.path.normcase(g.path) not in have]
+    except Exception:
+        pass
     extra = []
     try:
         from app.services.browser.actions import user_files_root

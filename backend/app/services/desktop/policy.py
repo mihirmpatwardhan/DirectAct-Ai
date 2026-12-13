@@ -66,7 +66,9 @@ _SECRET_VALUE = [re.compile(r"\b(?:\d[ -]?){13,19}\b"),           # card-like di
 # Combos that can send, close or escalate. Win-key combos are not even representable (actions.py).
 _SHORTCUT_CONFIRM = {"ctrl+enter": "send", "alt+s": "send", "ctrl+shift+enter": "send", "alt+f4": "close",
                      "ctrl+d": "delete", "shift+delete": "delete", "ctrl+shift+delete": "delete", "ctrl+w": "close",
-                     "ctrl+q": "close", "ctrl+shift+s": "save_as", "ctrl+p": "print"}
+                     "ctrl+q": "close", "ctrl+p": "print"}
+# ctrl+shift+s (Save As) only opens a dialog: the file chosen there is checked (folder write permission, and
+# replacing an existing file needs approval) when select_file_in_dialog runs.
 _SHORTCUT_DENY = {"ctrl+alt+delete", "ctrl+shift+escape", "alt+tab", "ctrl+alt+t"}
 _SAFE_KEYS = {"enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end",
               "pageup", "pagedown", "f2", "f3", "f5", "f6", "f10"}
@@ -115,7 +117,8 @@ def classify(action, snap: Optional[UISnapshot], files: Optional[FileAccessPolic
         if files is None:
             return DesktopDecision(Level.DENY, "no folder access is configured", "file_permission")
         op = SHARE if kind == "attach_file" else READ
-        if kind == "select_file_in_dialog" and getattr(action, "purpose", "open") == "save":
+        if kind == "select_file_in_dialog" and (getattr(action, "purpose", "open") == "save" or
+                                                re.search(r"\bsave\b", window_title or "", re.I)):
             op = WRITE_OP
         d = files.check(path, op)
         if not d.allowed:
@@ -153,6 +156,8 @@ def classify(action, snap: Optional[UISnapshot], files: Optional[FileAccessPolic
                 fe = snap.element(snap.focused_ref)
                 if fe is not None and fe.role in ("Button", "MenuItem", "SplitButton"):
                     return _click_decision(fe.display_name, window_title)
+                if fe is not None and enter_sends(fe, snap):
+                    return DesktopDecision(Level.CONFIRM, "Enter in this message box sends the message", "send")
             return DesktopDecision(Level.ALLOW, "navigation key")
         if action.key == "delete":
             return DesktopDecision(Level.CONFIRM, "the Delete key may delete the selected item", "delete")
@@ -188,9 +193,29 @@ def _click_decision(name: str, window_title: str) -> DesktopDecision:
             if cat == "publish" and re.search(r"\b(attach|browse|choose|select)\b", name, re.I):
                 continue
             return DesktopDecision(Level.CONFIRM, f"\"{name}\" is a consequential action", cat)
+    if re.search(r"\b(confirm save|replace|overwrite|already exists)\b", window_title or "", re.I) and name and \
+            re.search(r"^\s*(yes|ok|replace)\b", name, re.I):
+        return DesktopDecision(Level.CONFIRM, f"\"{name}\" in \"{window_title}\" replaces an existing file", "overwrite")
     if _SETTINGS_WINDOW.search(window_title or "") and name and re.search(r"\b(ok|apply|save|yes)\b", name, re.I):
         return DesktopDecision(Level.CONFIRM, f"\"{name}\" applies changes in \"{window_title}\"", "settings")
     return DesktopDecision(Level.ALLOW, "ordinary control")
+
+
+_MESSAGE_BOX = re.compile(r"\b(type a message|message|chat|reply|write|compose|say something)\b", re.I)
+
+
+def enter_sends(fe: UIElement, snap: UISnapshot) -> bool:
+    """Enter in a chat-style message box sends (no Subject field, a Send control next to it). Generic: decided by
+    the field's role and name and the controls around it, not by the application."""
+    if fe.role not in ("Edit", "Document", "Group", "Custom") or not _MESSAGE_BOX.search(fe.display_name or ""):
+        return False
+    names = [e.display_name for e in snap.elements if e.role in ("Edit", "ComboBox")]
+    if any(re.match(r"^\s*subject\b", n or "", re.I) for n in names):
+        return False      # an email draft: Enter is a new line
+    if re.search(r"\bmessage\b", fe.display_name or "", re.I):
+        return True
+    return any(e.role in ("Button", "SplitButton") and _CONSEQUENTIAL[0][1].search(e.display_name or "")
+               for e in snap.elements)
 
 
 def is_restricted_app(app) -> bool:
