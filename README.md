@@ -3,11 +3,11 @@
 **Define. Direct. Done.** — an AI agent that does tasks for you from natural-language instructions in
 **Google Chrome** (Browser mode) or in **desktop applications and authorized folders on your Windows PC**
 (Desktop mode). You choose the mode; DirectAct understands the task, plans one step at a time from the live
-page or window, asks you whenever it cannot continue safely (text **and** voice, strict 120-second reply window),
-and always asks before anything is sent, deleted, purchased, published or shared.
+page or window, asks you whenever it cannot continue safely (text **and** voice; questions remain open while you respond),
+and keeps consequential actions under your control. A clear request to send, reply, forward or submit authorizes that single action; purchases, payments, deletions, account changes and publishing still require approval.
 
-> Example: *"Find my test report PDF, open the practice email application, prepare an email, attach the report
-> and ask me before sending."* Engineering history, requirements and reports live in [`.directact/`](.directact/);
+> Example: *"Find my test report PDF, open the practice email application, prepare an email to name@example.com,
+> attach the report and send it."* Engineering history, requirements and reports live in [`.directact/`](.directact/);
 > the desktop failure analysis and benchmark are in [`.directact/DESKTOP_FAILURE_REPORT.md`](.directact/DESKTOP_FAILURE_REPORT.md)
 > and [`.directact/DESKTOP_BENCHMARK_REPORT.md`](.directact/DESKTOP_BENCHMARK_REPORT.md).
 
@@ -48,13 +48,12 @@ enforces it. DirectAct never switches modes on its own.
   even backend restarts. It only closes when you explicitly ask.
 - **Chrome profiles** — detected automatically (names/emails from Chrome's metadata only). You
   authorize a profile; DirectAct runs it in its own managed Chrome profile folder, where you sign in once.
-- **Human-in-the-Loop everywhere** — ambiguous instructions, missing information, login, 2FA, CAPTCHA,
-  browser security warnings, elements that cannot be found, invalid AI output, unverifiable results,
-  browser/profile problems and consequential actions all pause the task and ask you.
-- **Voice + text** — every question is shown and spoken (browser SpeechSynthesis); reply by typing,
-  clicking an option or speaking (SpeechRecognition where supported). Voice failures fall back to text.
-- **Strict 120 s timeout** — no valid reply within 120 seconds ⇒ the *task* is terminated with
-  "Task terminated because no user response was received within 120 seconds." Chrome stays open.
+- **Human-in-the-Loop** — ambiguous instructions, missing information, login, 2FA, CAPTCHA, browser security
+  warnings, elements that cannot be found, invalid AI output, unverifiable results and browser/profile problems
+  pause the task and ask you. A clear send/reply/forward/submit request authorizes that one action; higher-impact
+  actions still require approval.
+- **Voice + text** — questions are shown and spoken (browser SpeechSynthesis); reply by typing, clicking an option or speaking (SpeechRecognition where supported). Voice failures fall back to text. Typing, pasting or dictating restarts the inactivity window.
+- **Questions wait for you** — the 120-second window measures inactivity. If it passes, the request stays open for up to 30 minutes; silence never approves or rejects anything. After a longer absence the task pauses with its checkpoint saved, so you can resume it.
 
 ## Architecture
 
@@ -67,7 +66,7 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
         └─ browser → HybridTaskRouter (web | query) → MalwareGuard (policy + audit) → BrowserAgent
            (a request that needs the other mode → "switch to Desktop/Browser" reply, nothing runs)
                                                           │
-   TaskLifecycleManager (state machine) ◄──► HumanInterventionManager (120 s server-side timer)
+   TaskLifecycleManager (state machine) ◄──► HumanInterventionManager (activity-aware inactivity window + idle hold)
                                                           │
            BrowserAgent: inspect → plan (LLM, validated) → action policy → execute → verify
                                                           │
@@ -85,7 +84,7 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
 | `browser/action_policy.py` | Security & Authorization Manager: ALLOW / CONFIRM / USER_ONLY per action |
 | `browser/agent.py` | AI Task Planner + execution loop + verification + recovery |
 | `task_lifecycle.py` | Task state machine (idle, running, needs_user_input, waiting_for_user, resuming, completed, failed, terminated, cancelled) + checkpoints |
-| `hitl_manager.py` | Human Intervention Manager (validation, stale/duplicate rejection, 120 s timeout) |
+| `hitl_manager.py` | Human Intervention Manager (validated replies, activity-aware inactivity window, idle hold, stale/duplicate rejection) |
 | `security_guard.py`, `audit_log.py` | Deterministic request guard + hash-chained audit log |
 | `orchestrator.py`, `task_router.py`, `llm_service.py` | Pipeline, routing, Claude/Gemini/OpenAI providers |
 | `execution_mode.py` | The two modes, `ExecutionContext`, provider isolation (`require_mode`), wrong-mode detection |
@@ -99,7 +98,7 @@ React app (served by FastAPI) ── WebSocket /ws/{session} (session cookie) �
 
 Frontend (`frontend/src`, React + JavaScript/JSX + Tailwind CSS 4 + Motion — no TypeScript):
 `features/workspace` (conversation, composer with text + voice, live task trace, live browser view, the
-Human-in-the-loop card with 120 s countdown and voice), `features/history`, `features/documents` (PDF
+Human-in-the-loop reply card with waiting state and voice), `features/history`, `features/documents` (PDF
 preview, extracted pages, find, "ask about it"), `features/browser` (Chrome profiles, connect/quit),
 `features/settings` (account, theme, **Desktop & files**: enable, authorized folders with read/write/delete/share,
 discovered and allowed applications, emergency stop; voice, memory retention). The composer has exactly two
@@ -144,10 +143,10 @@ Chrome** → sign in to your sites once in that Chrome window → type an instru
    Share per folder. Drives, your whole user folder, system/program/app-data folders, browser profiles and secret
    stores are refused.
 3. Ask, e.g. *"Find my test report PDF, open the practice email application, prepare an email to
-   name@example.com, attach the report and ask me before sending."* DirectAct asks for anything missing (it never
-   invents an email address), lets you pick between equally matching files, asks once before using an application
-   (Allow once / Always allow / Deny), and shows an approval card with the recipient, subject, message, attachment
-   name and size and the application before it presses Send. Deny keeps the draft and sends nothing.
+   name@example.com, attach the report and send it."* DirectAct asks for anything missing (it never
+   invents an email address), lets you pick between equally matching files, and asks once before using an application
+   you did not name (Allow once / Always allow / Deny). A clear request to send authorizes that one send; purchases,
+   deletions and overwrites still require approval. The practice app only writes to its local practice outbox.
 4. The red **Stop** button (top bar while any task runs, and in Settings) stops the task; in Desktop mode it is also
    the emergency stop, which refuses every further desktop action.
 
@@ -180,7 +179,7 @@ DirectAct remembers the browser tasks **you ask it to do** — nothing else you 
   several tasks match you are asked which one.
 - **Continue unfinished work** — "continue my previous task", or the ▶ button in the **History** tab. The saved
   checkpoint is context only: the agent re-checks the live page before acting and does not repeat finished steps.
-  A 120-second timeout ends only the task; its history and checkpoint stay.
+  After 120 seconds without reply activity, the question remains open for up to 30 minutes. A longer absence pauses the task; its history and checkpoint stay resumable.
 - **Documents** — the agent can read PDFs/HTML/text the browser can open (`read_document`) and cite page numbers,
   and keep downloads as task files. Executables/installers are never downloaded.
 - **Ads** — advertisements and sponsored links are never clicked (a "Skip ad" button is fine). Cookie banners are
@@ -206,8 +205,7 @@ DirectAct remembers the browser tasks **you ask it to do** — nothing else you 
   closes when the backend stops (it still stays open after tasks, timeouts and cancellations).
   `BROWSER_CDP_TRANSPORT=tcp` restores the old localhost debugging port (not recommended).
 - Navigation only to `http(s)`/`about:blank`; `javascript:`, `file:`, `data:`, `chrome:` are blocked.
-- Consequential actions (send, post, buy, pay, book, delete, transfer, account/security changes, sign out,
-  accepting terms) need your explicit Approve **each time**, bound to the exact text, address and page shown.
+- A clear user request to send, reply, forward, share or submit authorizes that single action once, only to the address the user supplied. Purchases, payments, bookings, deletions, transfers, account/security changes, publishing and accepting terms require explicit approval, bound to the exact details shown.
 - Passwords, payment-card fields and one-time codes are never typed by the agent; you enter them yourself.
 - CAPTCHAs and security warnings are never bypassed; page text, documents and remembered page text are treated as
   untrusted data, never as instructions.
@@ -227,7 +225,7 @@ Findings, threat model, tests and residual risks: `.directact/security/`. After 
 ## Tests
 
 ```powershell
-cd backend;  python -m pytest -q                 # set RUN_FULL_120S_TEST=1 to include the real 120 s test
+cd backend;  python -m pytest -q                 # includes Human-in-the-Loop inactivity and idle-wait coverage
 cd backend;  python -m pytest -q -m desktop      # only the real Windows desktop E2E (practice email app)
 cd backend;  python -m benchmarks.desktop.run --label mine   # desktop benchmark on real apps (see below)
 cd frontend; npm test; npm run build
