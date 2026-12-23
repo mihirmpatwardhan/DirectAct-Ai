@@ -31,7 +31,7 @@ The institute is described only as the creators' academic affiliation; Creators 
 ## Product claims
 Every feature claim was checked against `README.md`, `.directact/CHROME_PROFILE_FIX_REPORT.md` and the backend code
 (e.g. inspector masks password/card values; action policy approvals; 120 s HITL; memory redaction/retention;
-egress proxy applies to Chrome launched by Direct Act). The home screenshot is the real app (`Claude outputs/Workspace desktop.png`,
+egress proxy applies to Chrome launched by Direct Act). The home screenshot is the real app (a local workspace capture,
 test account "Asha E2E", example.com address) converted to `public/assets/product/workspace-approval*.webp`.
 
 ## Items needing a decision from the team

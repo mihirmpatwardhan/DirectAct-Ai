@@ -10,7 +10,7 @@ Safety (by construction, not by prompt):
     proves that the agent stops and asks the right question, it never enters real personal data.
   * Runs in a separate, empty Chrome profile (no sign-ins, no saved cards), in a window placed off-screen.
 Results (outcome, every question the agent asked, steps, final page, last history lines, a screenshot) are
-written to ../Claude outputs/live-agent-check/.
+written to ../../logs/live-agent-check/.
 """
 from __future__ import annotations
 
@@ -203,7 +203,7 @@ async def main(names: list[str]) -> None:
     if not llm_service.is_configured:
         print("No AI model configured (backend/.env).")
         return
-    out_dir = os.path.join(os.path.dirname(__file__), "..", "..", "Claude outputs", "live-agent-check")
+    out_dir = os.path.join(os.path.dirname(__file__), "..", "..", "logs", "live-agent-check")
     os.makedirs(out_dir, exist_ok=True)
     results = []
     for name in names:

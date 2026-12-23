@@ -16,7 +16,7 @@ Nothing is pushed. `.env` untouched. No real e-mails, bookings or payments were 
 1. **Gemini billing for the AI voice.** Free tier = 10 voice requests per model per day. Decide whether to enable
    billing on the Gemini API project (cost in VOICE_IMPLEMENTATION_REPORT.md). Without it the voice works a few
    times per day, then the browser voice (labelled) or an honest error is used.
-2. A human listening check of `Claude outputs/voice-samples/` (default voice Erinome).
+2. A human listening check of locally generated voice samples (default voice Erinome).
 3. Still not verified on the team's own Chrome profile or on real third-party sites (by design in tests).
 4. Earlier open items remain: legal review of Privacy/Terms, public SITE_URL, Gemini key rotation.
 5. Uncommitted brand-site photo/order changes (Anand photo, creators order) from another session are still in the

@@ -1,7 +1,6 @@
 # Final Security Remediation Plan (milestone 2 — 2026-12-06)
 
-Verified starting point: branch `main`, HEAD 141324e (SEC-01…20), clean tree except untracked `Claude outputs/` (left
-untouched). Previous fixes were re-inspected in code before planning (see SECURITY_AUDIT_REPORT.md §Re-audit).
+Verified starting point: branch `main`, HEAD 141324e (SEC-01…20), clean tracked tree. Previous fixes were re-inspected in code before planning (see SECURITY_AUDIT_REPORT.md §Re-audit).
 
 Execution order (dependencies): A agent authorization → B auth hardening → C Chrome transport + egress proxy →
 D cookie sessions + WebSocket revalidation → E production serving → F adversarial/regression tests + docs.

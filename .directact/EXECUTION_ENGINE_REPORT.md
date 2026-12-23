@@ -56,7 +56,7 @@ Not verified on the person's own signed-in Gmail (see L).
   is order-dependent and passes alone.
 
 ### I. Live runs on real sites (real Chrome, real Gemini model, no payment, nothing sent)
-Evidence: `Claude outputs/live-agent-check/results-run1-headless.json`, `results-run2.json`, `results-run3.json` and screenshots.
+The original live-check results and screenshots are excluded from this repository.
 
 | # | Task | Result | Outcome reported | Honest status |
 |---|------|--------|------------------|---------------|

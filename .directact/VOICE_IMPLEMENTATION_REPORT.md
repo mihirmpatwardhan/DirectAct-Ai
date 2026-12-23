@@ -38,7 +38,7 @@ Gemini-judged A/B listening comparison (same sentences, both clip orders to canc
 Erinome and Sulafat on mr-IN, hi-IN, en-IN and code-mixed text with `gemini-3.8-flash-tts`:
 Erinome won Marathi in both orders; Sulafat won code-mixed in both orders; Hindi and English flipped with order (tie).
 Default: **Erinome** (Marathi pronunciation was the brief's explicit concern). Samples for a human listen:
-`Claude outputs/voice-samples/`. **A human listening check is still recommended**; change `TTS_VOICE` or the
+Voice samples can be generated locally. **A human listening check is still recommended**; change `TTS_VOICE` or the
 per-user Voice setting if the team prefers another voice.
 
 ## UI
